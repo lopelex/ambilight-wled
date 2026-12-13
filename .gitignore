@@ -1,0 +1,7 @@
+__pycache__/
+.pytest_cache/
+.venv/
+*.zip
+# Persönliche Daten: TV-Zugang und lokale Einstellungen
+credentials.json
+standalone/config.json

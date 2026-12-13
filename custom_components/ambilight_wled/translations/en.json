@@ -1,0 +1,57 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Ambilight WLED",
+        "description": "Turn the TV on and stand ready. After submitting, the TV shows a PIN valid for 30 seconds only.",
+        "data": {
+          "tv_ip": "TV IP address",
+          "wled_ip": "WLED IP address"
+        }
+      },
+      "pin": {
+        "title": "PIN",
+        "description": "Enter the PIN now shown on the TV (valid for 30 seconds).",
+        "data": {
+          "pin": "PIN"
+        }
+      }
+    },
+    "error": {
+      "wled_connect": "WLED cannot be reached at this address.",
+      "tv_connect": "The TV cannot be reached at this address.",
+      "pair_busy": "The TV rejected the request. Wait 30 seconds and submit again.",
+      "pair_failed": "PIN wrong or expired. Wait 30 seconds and submit again for a new PIN."
+    },
+    "abort": {
+      "already_configured": "This WLED is already configured."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Strip and colours",
+        "description": "LEDs per side, facing the TV. All four at 0: the whole strip runs from bottom left over the top to bottom right. Straight strip: enter all LEDs under top.",
+        "data": {
+          "leds_left": "LEDs left",
+          "leds_top": "LEDs top",
+          "leds_right": "LEDs right",
+          "leds_bottom": "LEDs bottom",
+          "reverse": "Reverse direction",
+          "offset": "Shift start (LEDs)",
+          "brightness": "Brightness (%)",
+          "saturation": "Saturation (%)",
+          "gamma": "Gamma",
+          "smoothing_ms": "Smoothing (ms)"
+        }
+      }
+    }
+  },
+  "entity": {
+    "switch": {
+      "sync": {
+        "name": "Sync"
+      }
+    }
+  }
+}

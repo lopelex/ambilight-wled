@@ -1,0 +1,50 @@
+# Ambilight WLED
+
+Überträgt die Ambilight-Farben eines Philips-TVs in Echtzeit auf einen adressierbaren LED-Streifen mit WLED.
+Läuft lokal als Home-Assistant-Integration, ohne Cloud, Hue Bridge oder AmbiScape.
+
+    TV (JointSPACE v6, HTTPS 1926)  ->  Home Assistant  ->  WLED (DDP, UDP 4048)
+
+Getestet mit einem Philips 55PML9308/12 (API 6.1, Linux) und WLED 16.0.1 auf einem ESP32.
+
+## Installation in Home Assistant
+
+1. `custom_components/ambilight_wled` nach `/config/custom_components/` in Home Assistant kopieren.
+   `./build-zip.sh` baut dafür ein ZIP aus dem letzten Commit.
+2. Home Assistant neu starten.
+3. TV einschalten, dann *Einstellungen > Geräte & Dienste > Integration hinzufügen > Ambilight WLED*.
+4. IP-Adressen eingeben und die PIN vom TV innerhalb von 30 Sekunden bestätigen.
+
+Der Schalter **Synchronisation** startet und stoppt die Übertragung. Liefert der TV keine Farben,
+kehrt WLED von selbst zum normalen Licht zurück.
+
+## Streifen einstellen
+
+Über das Zahnrad der Integration, von vorn auf den TV gesehen:
+
+- **LEDs links/oben/rechts/unten:** Anzahl je Seite. Alle auf 0 verteilt den ganzen Streifen von
+  links über oben nach rechts. Unten hat der TV meist keine Zonen, dort wird zwischen rechts und links gemischt.
+- **Richtung umkehren:** einschalten, wenn die erste LED rechts sitzt.
+- **Glättung:** höhere Werte wirken ruhiger, aber träger.
+
+Beispiel: gerader Streifen, 4 m, 35 LEDs, mittig unter einem 55-Zoll-TV, Controller rechts:
+links 12, oben 11, rechts 12, unten 0, Richtung umkehren an, Glättung 150 ms.
+
+## Ohne Home Assistant
+
+`standalone/` enthält dieselbe Funktion als einzelnes Programm. Nicht gleichzeitig mit der Integration betreiben.
+
+    cd standalone
+    cp config.example.json config.json    # IP-Adressen und Streifen eintragen
+    pip install -r requirements.txt
+    python3 ambilight_wled.py pair
+    python3 ambilight_wled.py test
+    python3 ambilight_wled.py run
+
+`credentials.json` enthält den TV-Zugang und wird wie `config.json` nicht eingecheckt.
+`control_port` öffnet einen Schalter ohne Passwort, daher nur im Heimnetz verwenden (0 = aus).
+
+## Tests
+
+    pip install -r requirements-test.txt
+    pytest

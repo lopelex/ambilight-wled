@@ -1,0 +1,19 @@
+{
+  "tv_ip": "192.168.1.10",
+  "wled_ip": "192.168.1.11",
+  "layout": [
+    {
+      "side": "all",
+      "leds": 0,
+      "reverse": false
+    }
+  ],
+  "tv_fps": 20,
+  "led_fps": 40,
+  "smoothing_ms": 150,
+  "brightness": 1.0,
+  "saturation": 1.0,
+  "gamma": 1.0,
+  "black_timeout_s": 60,
+  "control_port": 0
+}

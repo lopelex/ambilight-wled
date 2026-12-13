@@ -1,0 +1,57 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Ambilight WLED",
+        "description": "TV einschalten und davor bereitstehen. Nach dem Absenden erscheint am TV eine PIN, die nur 30 Sekunden gilt.",
+        "data": {
+          "tv_ip": "IP-Adresse des TVs",
+          "wled_ip": "IP-Adresse von WLED"
+        }
+      },
+      "pin": {
+        "title": "PIN",
+        "description": "Gib die PIN ein, die jetzt am TV steht (30 Sekunden gültig).",
+        "data": {
+          "pin": "PIN"
+        }
+      }
+    },
+    "error": {
+      "wled_connect": "WLED ist unter dieser Adresse nicht erreichbar.",
+      "tv_connect": "Der TV ist unter dieser Adresse nicht erreichbar.",
+      "pair_busy": "Der TV lehnt die Anfrage ab. Bitte 30 Sekunden warten und erneut absenden.",
+      "pair_failed": "PIN falsch oder abgelaufen. Bitte 30 Sekunden warten und erneut absenden, dann erscheint eine neue PIN."
+    },
+    "abort": {
+      "already_configured": "Dieses WLED ist bereits eingerichtet."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Streifen und Farben",
+        "description": "LEDs je Seite, von vorn auf den TV gesehen. Alle vier auf 0: Der ganze Streifen läuft von unten links über oben nach unten rechts. Gerader Streifen: alle LEDs bei „oben“ eintragen.",
+        "data": {
+          "leds_left": "LEDs links",
+          "leds_top": "LEDs oben",
+          "leds_right": "LEDs rechts",
+          "leds_bottom": "LEDs unten",
+          "reverse": "Richtung umkehren",
+          "offset": "Startpunkt verschieben (LEDs)",
+          "brightness": "Helligkeit (%)",
+          "saturation": "Sättigung (%)",
+          "gamma": "Gamma",
+          "smoothing_ms": "Glättung (ms)"
+        }
+      }
+    }
+  },
+  "entity": {
+    "switch": {
+      "sync": {
+        "name": "Synchronisation"
+      }
+    }
+  }
+}
