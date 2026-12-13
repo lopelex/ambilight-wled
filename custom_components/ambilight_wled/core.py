@@ -206,8 +206,9 @@ class Sync:
             stop.wait(max(0.001, 1 / TV_FPS - (time.monotonic() - t)))
 
     def _positions(self, stop: threading.Event) -> list[float]:
-        if any(self.opts[f"leds_{s}"] for s in SIDES):
-            return led_positions(self.opts, 0)
+        total = int(self.opts["leds_total"])
+        if total or any(self.opts[f"leds_{s}"] for s in SIDES):
+            return led_positions(self.opts, total)
         while not stop.is_set():
             try:
                 return led_positions(self.opts, wled_info(self.wled)["count"])

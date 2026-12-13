@@ -22,6 +22,7 @@ kehrt WLED von selbst zum normalen Licht zurück.
 
 Über das Zahnrad der Integration, von vorn auf den TV gesehen:
 
+- **LEDs gesamt:** Anzahl für den ganzen Streifen, 0 übernimmt sie aus WLED. Gilt nur, wenn alle Seiten auf 0 stehen.
 - **LEDs links/oben/rechts/unten:** Anzahl je Seite. Alle auf 0 verteilt den ganzen Streifen von
   links über oben nach rechts. Unten hat der TV meist keine Zonen, dort wird zwischen rechts und links gemischt.
 - **Richtung umkehren:** einschalten, wenn die erste LED rechts sitzt.
