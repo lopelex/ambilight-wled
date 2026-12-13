@@ -135,16 +135,23 @@ class Wled:
 
 
 def prepare(cfg):
-    try:
-        count = requests.get(f"http://{cfg['wled_ip']}/json/info", timeout=5).json()["leds"]["count"]
-    except (requests.RequestException, ValueError, KeyError):
-        count = None
-        log("WLED antwortet gerade nicht, nutze die LED-Anzahl aus config.json.")
-    for part in cfg["layout"]:
-        if not part["leds"]:
-            if count is None or len(cfg["layout"]) > 1:
-                sys.exit("Bitte in config.json für jeden Abschnitt die LED-Anzahl (leds) eintragen.")
-            part["leds"] = count
+    layout, count, waiting = cfg["layout"], None, False
+    need_count = any(not part["leds"] for part in layout)
+    if need_count and len(layout) > 1:
+        sys.exit("Bitte in config.json für jeden Abschnitt die LED-Anzahl (leds) eintragen.")
+    while count is None:
+        try:
+            count = requests.get(f"http://{cfg['wled_ip']}/json/info", timeout=5).json()["leds"]["count"]
+        except (requests.RequestException, ValueError, KeyError, TypeError):
+            if not need_count:
+                log("WLED antwortet gerade nicht, nutze die LED-Anzahl aus config.json.")
+                break
+            if not waiting:
+                log("WLED antwortet gerade nicht, warte darauf (die LED-Anzahl wird gebraucht).")
+                waiting = True
+            time.sleep(5)
+    if need_count:
+        layout[0]["leds"] = count
     total = sum(p["leds"] for p in cfg["layout"])
     if count is not None and total != count:
         log(f"Achtung: config.json hat {total} LEDs, WLED meldet {count}.")
