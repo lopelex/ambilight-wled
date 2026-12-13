@@ -183,7 +183,7 @@ class Sync:
                 if not online:
                     log("TV verbunden, Synchronisation läuft.")
                     online = True
-            except (requests.RequestException, ValueError, KeyError) as e:
+            except (requests.RequestException, ValueError, KeyError, TypeError, AttributeError) as e:
                 fails += 1
                 if fails == 3 and online is not False:
                     log(f"TV liefert keine Farben ({type(e).__name__}: {e}). Versuche es weiter.")

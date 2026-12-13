@@ -139,42 +139,51 @@ class Sync:
         self._stamp = self._lit = 0.0
         self._stop: threading.Event | None = None
         self._threads: list[threading.Thread] = []
+        self._lock = threading.Lock()  # start() wartet auf ein noch laufendes stop()
 
     @property
     def running(self) -> bool:
         return self._stop is not None
 
     def start(self) -> None:
-        if self.running:
-            return
-        _quiet()
-        self._stop = threading.Event()
-        self._zones = None
-        self._threads = [
-            threading.Thread(target=f, args=(self._stop,), daemon=True, name=f"ambilight_wled_{n}")
-            for n, f in (("tv", self._read), ("led", self._write))
-        ]
-        for t in self._threads:
-            t.start()
+        with self._lock:
+            if self.running:
+                return
+            _quiet()
+            self._stop = threading.Event()
+            self._zones = None
+            self._threads = [
+                threading.Thread(target=f, args=(self._stop,), daemon=True, name=f"ambilight_wled_{n}")
+                for n, f in (("tv", self._read), ("led", self._write))
+            ]
+            for t in self._threads:
+                t.start()
 
     def stop(self) -> None:
-        if self._stop is None:
-            return
-        self._stop.set()
-        for t in self._threads:
-            t.join(6)
-        self._stop, self.tv_online, self.fps = None, False, 0.0
+        with self._lock:
+            if self._stop is None:
+                return
+            self._stop.set()
+            for t in self._threads:
+                t.join(6)
+            self._stop, self.tv_online, self.fps = None, False, 0.0
 
     def _read(self, stop: threading.Event) -> None:
         s = _session()
         s.auth = HTTPDigestAuth(self.user, self.key)
         url = f"https://{self.tv}:1926/6/ambilight/processed"
         fails = frames = 0
+        denied = False
         since = time.monotonic()
         while not stop.is_set():
             t = time.monotonic()
             try:
                 r = s.get(url, timeout=(2, 2))
+                if r.status_code in (401, 403) and not denied:
+                    denied = True
+                    _LOGGER.warning(
+                        "TV lehnt den Zugang ab (HTTP %s). Falls das so bleibt, die Integration "
+                        "löschen und neu koppeln", r.status_code)
                 r.raise_for_status()
                 zones = zones_from_tv(r.json())
                 if len(zones) < 2:
@@ -183,8 +192,10 @@ class Sync:
                 if not self.tv_online or any(max(c) > 3 for _, c in zones):
                     self._lit = now
                 self._zones, self._stamp, self.tv_online = zones, now, True
-                fails, frames = 0, frames + 1
-            except (requests.RequestException, ValueError, KeyError, TypeError) as err:
+                fails, frames, denied = 0, frames + 1, False
+            except (
+                requests.RequestException, ValueError, KeyError, TypeError, AttributeError
+            ) as err:
                 fails += 1
                 if fails == 3:
                     _LOGGER.info("TV liefert keine Farben, versuche es weiter: %s", err)
