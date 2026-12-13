@@ -1,11 +1,14 @@
 {
   "domain": "ambilight_wled",
   "name": "Ambilight WLED",
-  "codeowners": [],
+  "codeowners": [
+    "@lopelex"
+  ],
   "config_flow": true,
-  "documentation": "https://kno.wled.ge/interfaces/ddp/",
+  "documentation": "https://github.com/lopelex/ambilight-wled",
   "integration_type": "device",
   "iot_class": "local_polling",
+  "issue_tracker": "https://github.com/lopelex/ambilight-wled/issues",
   "requirements": [],
   "version": "0.1"
 }

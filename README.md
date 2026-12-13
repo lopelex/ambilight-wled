@@ -9,11 +9,21 @@ Getestet mit einem Philips 55PML9308/12 (API 6.1, Linux) und WLED 16.0.1 auf ein
 
 ## Installation in Home Assistant
 
-1. `custom_components/ambilight_wled` nach `/config/custom_components/` in Home Assistant kopieren.
-   `./build-zip.sh` baut dafür ein ZIP aus dem letzten Commit.
-2. Home Assistant neu starten.
-3. TV einschalten, dann *Einstellungen > Geräte & Dienste > Integration hinzufügen > Ambilight WLED*.
-4. IP-Adressen eingeben und die PIN vom TV innerhalb von 30 Sekunden bestätigen.
+### Über HACS
+
+1. HACS öffnen, oben rechts im Drei-Punkte-Menü *Benutzerdefinierte Repositories* wählen.
+2. `https://github.com/lopelex/ambilight-wled` mit dem Typ *Integration* hinzufügen.
+3. **Ambilight WLED** herunterladen und Home Assistant neu starten.
+
+### Von Hand
+
+`custom_components/ambilight_wled` nach `/config/custom_components/` in Home Assistant kopieren und neu starten.
+`./build-zip.sh` baut dafür ein ZIP aus dem letzten Commit.
+
+### Einrichten
+
+1. TV einschalten, dann *Einstellungen > Geräte & Dienste > Integration hinzufügen > Ambilight WLED*.
+2. IP-Adressen eingeben und die PIN vom TV innerhalb von 30 Sekunden bestätigen.
 
 Der Schalter **Synchronisation** startet und stoppt die Übertragung. Liefert der TV keine Farben,
 kehrt WLED von selbst zum normalen Licht zurück.
@@ -52,3 +62,7 @@ links 12, oben 11, rechts 12, unten 0, Richtung umkehren an, Glättung 150 ms.
 
     pip install -r requirements-test.txt
     pytest
+
+## Hinweis
+
+Inoffizielles Projekt, nicht mit Philips, TP Vision, Signify oder WLED verbunden.
