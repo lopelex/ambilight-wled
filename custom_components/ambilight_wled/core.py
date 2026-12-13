@@ -73,6 +73,16 @@ def pair_grant(tv: str, state: dict, pin: str) -> tuple[str, str]:
     return dev["id"], state["key"]
 
 
+def check_tv(tv: str, user: str, key: str) -> None:
+    """Prüft, ob der TV unter dieser Adresse die vorhandene Kopplung annimmt."""
+    _quiet()
+    r = _session().get(
+        f"https://{tv}:1926/6/ambilight/processed", timeout=8, auth=HTTPDigestAuth(user, key))
+    if r.status_code in (401, 403):
+        raise PairError(f"HTTP {r.status_code}")
+    r.raise_for_status()
+
+
 def wled_info(host: str) -> dict:
     """Name, MAC und LED-Anzahl von WLED."""
     r = requests.get(f"http://{host}/json/info", timeout=5).json()

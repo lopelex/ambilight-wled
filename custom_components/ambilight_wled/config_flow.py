@@ -11,7 +11,7 @@ from homeassistant.config_entries import ConfigFlow, OptionsFlow
 from homeassistant.core import callback
 
 from .const import CONF_KEY, CONF_TV, CONF_USER, CONF_WLED, DOMAIN, OPTIONS
-from .core import PairError, pair_grant, pair_request, wled_info
+from .core import PairError, check_tv, pair_grant, pair_request, wled_info
 
 _LOGGER = logging.getLogger(__name__)
 ERRORS = (requests.RequestException, ValueError, KeyError)
@@ -26,8 +26,8 @@ class AmbilightConfigFlow(ConfigFlow, domain=DOMAIN):
         self._data: dict[str, Any] = {}
         self._pair: dict[str, Any] = {}
 
-    def _user_form(self, errors: dict[str, str]):
-        return self.async_show_form(step_id="user", errors=errors, data_schema=vol.Schema({
+    def _user_form(self, errors: dict[str, str], step_id: str = "user"):
+        return self.async_show_form(step_id=step_id, errors=errors, data_schema=vol.Schema({
             vol.Required(CONF_TV, default=self._data.get(CONF_TV, vol.UNDEFINED)): str,
             vol.Required(CONF_WLED, default=self._data.get(CONF_WLED, vol.UNDEFINED)): str,
         }))
@@ -63,6 +63,36 @@ class AmbilightConfigFlow(ConfigFlow, domain=DOMAIN):
             return self._user_form({"base": "pair_failed"})
         return self.async_create_entry(
             title="Ambilight WLED", data={**self._data, CONF_USER: user, CONF_KEY: key})
+
+    async def async_step_reconfigure(self, user_input: dict[str, Any] | None = None):
+        """Adressen ändern; Kopplung und Streifeneinstellungen bleiben erhalten."""
+        entry = self._get_reconfigure_entry()
+        if user_input is None:
+            self._data = dict(entry.data)
+            return self._user_form({}, "reconfigure")
+        self._data = {k: v.strip() for k, v in user_input.items()}
+        errors: dict[str, str] = {}
+        # Nur geänderte Adressen prüfen: Für eine neue WLED-Adresse muss der TV nicht an sein.
+        if self._data[CONF_WLED] != entry.data[CONF_WLED]:
+            try:
+                info = await self.hass.async_add_executor_job(wled_info, self._data[CONF_WLED])
+                if info["mac"] != entry.unique_id:
+                    errors[CONF_WLED] = "wled_other"
+            except ERRORS:
+                errors[CONF_WLED] = "wled_connect"
+        if self._data[CONF_TV] != entry.data[CONF_TV]:
+            try:
+                await self.hass.async_add_executor_job(
+                    check_tv, self._data[CONF_TV], entry.data[CONF_USER], entry.data[CONF_KEY])
+            except PairError:
+                errors[CONF_TV] = "tv_denied"
+            except ERRORS:
+                errors[CONF_TV] = "tv_connect"
+        if errors:
+            return self._user_form(errors, "reconfigure")
+        # Der Update-Listener lädt die Integration danach neu.
+        self.hass.config_entries.async_update_entry(entry, data={**entry.data, **self._data})
+        return self.async_abort(reason="reconfigure_successful")
 
     @staticmethod
     @callback

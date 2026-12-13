@@ -9,6 +9,14 @@
           "wled_ip": "WLED IP address"
         }
       },
+      "reconfigure": {
+        "title": "Change addresses",
+        "description": "Pairing and strip settings are kept. The TV only needs to be on if its address changes.",
+        "data": {
+          "tv_ip": "TV IP address",
+          "wled_ip": "WLED IP address"
+        }
+      },
       "pin": {
         "title": "PIN",
         "description": "Enter the PIN now shown on the TV (valid for 30 seconds).",
@@ -20,11 +28,14 @@
     "error": {
       "wled_connect": "WLED cannot be reached at this address.",
       "tv_connect": "The TV cannot be reached at this address.",
+      "wled_other": "A different WLED device answers at this address.",
+      "tv_denied": "The device at this address rejects the existing pairing. Is this the paired TV?",
       "pair_busy": "The TV rejected the request. Wait 30 seconds and submit again.",
       "pair_failed": "PIN wrong or expired. Wait 30 seconds and submit again for a new PIN."
     },
     "abort": {
-      "already_configured": "This WLED is already configured."
+      "already_configured": "This WLED is already configured.",
+      "reconfigure_successful": "The addresses were saved."
     }
   },
   "options": {

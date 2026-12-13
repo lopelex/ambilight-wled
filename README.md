@@ -18,6 +18,9 @@ Getestet mit einem Philips 55PML9308/12 (API 6.1, Linux) und WLED 16.0.1 auf ein
 Der Schalter **Synchronisation** startet und stoppt die Übertragung. Liefert der TV keine Farben,
 kehrt WLED von selbst zum normalen Licht zurück.
 
+Hat sich eine IP-Adresse geändert: bei der Integration im Drei-Punkte-Menü *Neu konfigurieren* wählen.
+Kopplung und Streifeneinstellungen bleiben erhalten.
+
 ## Streifen einstellen
 
 Über das Zahnrad der Integration, von vorn auf den TV gesehen:
