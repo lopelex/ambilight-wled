@@ -66,3 +66,7 @@ links 12, oben 11, rechts 12, unten 0, Richtung umkehren an, Glättung 150 ms.
 ## Hinweis
 
 Inoffizielles Projekt, nicht mit Philips, TP Vision, Signify oder WLED verbunden.
+
+## Lizenz
+
+Copyright 2026 lopelex. Lizenziert unter der [Apache License 2.0](LICENSE).
