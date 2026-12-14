@@ -41,16 +41,9 @@
   "options": {
     "step": {
       "init": {
-        "title": "Strip and colours",
-        "description": "LEDs per side, facing the TV. All four at 0: the total runs from bottom left over the top to bottom right. Total 0: use the count reported by WLED. Counts per side take precedence over the total. Straight strip: enter all LEDs under top.",
+        "title": "Colours",
+        "description": "Assign the LEDs to the screen in the sidebar under “Ambilight WLED”.",
         "data": {
-          "leds_total": "LEDs total (0 = automatic)",
-          "leds_left": "LEDs left",
-          "leds_top": "LEDs top",
-          "leds_right": "LEDs right",
-          "leds_bottom": "LEDs bottom",
-          "reverse": "Reverse direction",
-          "offset": "Shift start (LEDs)",
           "brightness": "Brightness (%)",
           "saturation": "Saturation (%)",
           "gamma": "Gamma",

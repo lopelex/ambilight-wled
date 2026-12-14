@@ -41,16 +41,9 @@
   "options": {
     "step": {
       "init": {
-        "title": "Streifen und Farben",
-        "description": "LEDs je Seite, von vorn auf den TV gesehen. Alle vier auf 0: Die Gesamtzahl verteilt sich von unten links über oben nach unten rechts. Gesamtzahl 0: Anzahl aus WLED übernehmen. Angaben je Seite haben Vorrang vor der Gesamtzahl. Gerader Streifen: alle LEDs bei „oben“ eintragen.",
+        "title": "Farben",
+        "description": "Die Zuordnung der LEDs zum Bild stellst du in der Seitenleiste unter „Ambilight WLED“ ein.",
         "data": {
-          "leds_total": "LEDs gesamt (0 = automatisch)",
-          "leds_left": "LEDs links",
-          "leds_top": "LEDs oben",
-          "leds_right": "LEDs rechts",
-          "leds_bottom": "LEDs unten",
-          "reverse": "Richtung umkehren",
-          "offset": "Startpunkt verschieben (LEDs)",
           "brightness": "Helligkeit (%)",
           "saturation": "Sättigung (%)",
           "gamma": "Gamma",

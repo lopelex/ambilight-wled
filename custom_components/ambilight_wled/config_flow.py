@@ -10,7 +10,7 @@ import voluptuous as vol
 from homeassistant.config_entries import ConfigFlow, OptionsFlow
 from homeassistant.core import callback
 
-from .const import CONF_KEY, CONF_TV, CONF_USER, CONF_WLED, DOMAIN, OPTIONS
+from .const import CONF_KEY, CONF_TV, CONF_USER, CONF_WLED, DOMAIN, FORM_OPTIONS
 from .core import PairError, check_tv, pair_grant, pair_request, wled_info
 
 _LOGGER = logging.getLogger(__name__)
@@ -101,19 +101,17 @@ class AmbilightConfigFlow(ConfigFlow, domain=DOMAIN):
 
 
 class AmbilightOptionsFlow(OptionsFlow):
-    """Streifenverlauf und Farben."""
+    """Farben; die LED-Zuordnung steckt in der 2D-Ansicht."""
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None):
         if user_input is not None:
-            return self.async_create_entry(data=user_input)
-        o = {**OPTIONS, **self.config_entry.options}
-        leds = vol.All(vol.Coerce(int), vol.Range(0, 2000))
+            return self.async_create_entry(data={**self.config_entry.options, **user_input})
+        o = {**FORM_OPTIONS, **self.config_entry.options}
         kinds = {
-            "reverse": bool, "offset": leds,
             "brightness": vol.All(vol.Coerce(int), vol.Range(1, 200)),
             "saturation": vol.All(vol.Coerce(int), vol.Range(0, 200)),
             "gamma": vol.All(vol.Coerce(float), vol.Range(0.5, 3.0)),
             "smoothing_ms": vol.All(vol.Coerce(int), vol.Range(0, 2000)),
         }
         return self.async_show_form(step_id="init", data_schema=vol.Schema(
-            {vol.Required(k, default=v): kinds.get(k, leds) for k, v in o.items()}))
+            {vol.Required(k, default=o[k]): kind for k, kind in kinds.items()}))

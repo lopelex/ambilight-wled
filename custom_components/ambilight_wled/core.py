@@ -25,6 +25,7 @@ SHARED_KEY = base64.b64decode(
 SIDES = {"left": (0, 9), "top": (9, 16), "right": (25, 9), "bottom": (34, 16)}
 PERIMETER = 50
 TV_FPS, LED_FPS, BLACK_TIMEOUT = 20, 40, 60
+IDENTIFY_SECONDS = 3
 
 
 class PairError(Exception):
@@ -114,6 +115,58 @@ def led_positions(opts: dict, count: int) -> list[float]:
     return pos[k:] + pos[:k]
 
 
+def expand(sections: list[dict]) -> list[float | None]:
+    """Abschnitte in Streifenreihenfolge -> Randposition jeder LED (None = dunkel).
+
+    Ein Abschnitt verteilt seine LEDs gleichmäßig von start nach end. end darf unter 0 oder
+    über PERIMETER liegen; end < start läuft gegen den Uhrzeigersinn.
+    """
+    pos: list[float | None] = []
+    for s in sections:
+        n, start, end = s["leds"], s["start"], s["end"]
+        if start is None:
+            pos += [None] * n
+        else:
+            pos += [(start + (i + 0.5) / n * (end - start)) % PERIMETER for i in range(n)]
+    return pos
+
+
+def legacy_sections(opts: dict, count: int) -> list[dict]:
+    """Zahlenfelder aus Version 0.1 als Abschnitte, mit denselben LED-Positionen."""
+    out = [
+        {"leds": int(opts[f"leds_{side}"]), "start": start, "end": start + length}
+        for side, (start, length) in SIDES.items() if opts[f"leds_{side}"]
+    ]
+    if not out:
+        total = int(opts["leds_total"]) or count
+        out = [{"leds": total, "start": 0, "end": 34}] if total else []
+    if opts["reverse"]:
+        out = [{"leds": s["leds"], "start": s["end"], "end": s["start"]} for s in reversed(out)]
+    # Verschobener Startpunkt: den Abschnitt an dieser Stelle teilen und den Anfang hinten anfügen.
+    k = int(opts["offset"]) % sum(s["leds"] for s in out) if out else 0
+    head, tail = [], []
+    for s in out:
+        m = min(k, s["leds"])
+        mid = s["start"] + (s["end"] - s["start"]) * m / s["leds"]
+        if m:
+            tail.append({"leds": m, "start": s["start"], "end": mid})
+        if m < s["leds"]:
+            head.append({"leds": s["leds"] - m, "start": mid, "end": s["end"]})
+        k -= m
+    return head + tail
+
+
+def ddp_packets(data: bytes, seq: int) -> tuple[list[bytes], int]:
+    """Ein Bild als DDP-Pakete und die letzte benutzte Sequenznummer."""
+    out = []
+    for off in range(0, len(data), 1440):
+        part = data[off:off + 1440]
+        seq = seq % 15 + 1
+        flags = 0x41 if off + 1440 >= len(data) else 0x40
+        out.append(struct.pack("!BBBBIH", flags, seq, 0x0B, 1, off, len(part)) + part)
+    return out, seq
+
+
 def sample(zones: list, pos: float) -> list[float]:
     """Farbe an einer Randposition, weich zwischen den Nachbarzonen gemischt."""
     i = next((i for i, (p, _) in enumerate(zones) if p >= pos), None)
@@ -149,11 +202,56 @@ class Sync:
         self._stamp = self._lit = 0.0
         self._stop: threading.Event | None = None
         self._threads: list[threading.Thread] = []
+        self._mark: tuple[bytes, float] | None = None  # Testbild und Ablaufzeit
+        self._marker: threading.Thread | None = None
+        self._mark_lock = threading.Lock()
         self._lock = threading.Lock()  # start() wartet auf ein noch laufendes stop()
 
     @property
     def running(self) -> bool:
         return self._stop is not None
+
+    @property
+    def colors(self) -> list:
+        """Aktuelle TV-Farben; leer, wenn keine frischen da sind."""
+        fresh = self.running and time.monotonic() - self._stamp < 1.5
+        return (self._zones or []) if fresh else []
+
+    def _marked(self) -> bytes | None:
+        mark = self._mark
+        return mark[0] if mark and time.monotonic() < mark[1] else None
+
+    def identify(self, led: int, count: int) -> None:
+        """Lässt kurz nur eine LED leuchten, auch bei ausgeschalteter Synchronisation."""
+        data = bytearray(3 * max(count, led + 1))
+        data[3 * led:3 * led + 3] = b"\xff\xff\xff"
+        with self._mark_lock:
+            self._mark = (bytes(data), time.monotonic() + IDENTIFY_SECONDS)
+            if not self.running and not (self._marker and self._marker.is_alive()):
+                self._marker = threading.Thread(
+                    target=self._send_mark, daemon=True, name="ambilight_wled_test")
+                self._marker.start()
+
+    def _send_mark(self) -> None:
+        seq = 0
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            while True:
+                with self._mark_lock:
+                    data = self._marked()
+                    if data is None or self.running:  # Läuft die Synchronisation, sendet _write.
+                        self._marker = None
+                        return
+                seq = self._send(sock, data, seq)
+                time.sleep(0.1)
+
+    def _send(self, sock: socket.socket, data: bytes, seq: int) -> int:
+        packets, seq = ddp_packets(data, seq)
+        try:
+            for packet in packets:
+                sock.sendto(packet, (self.wled, 4048))
+        except OSError:
+            pass  # Netz kurz weg, nächstes Bild versuchen
+        return seq
 
     def start(self) -> None:
         with self._lock:
@@ -170,6 +268,7 @@ class Sync:
                 t.start()
 
     def stop(self) -> None:
+        self._mark = None
         with self._lock:
             if self._stop is None:
                 return
@@ -215,7 +314,9 @@ class Sync:
                 self.fps, frames, since = round(frames / (t - since), 1), 0, t
             stop.wait(max(0.001, 1 / TV_FPS - (time.monotonic() - t)))
 
-    def _positions(self, stop: threading.Event) -> list[float]:
+    def _positions(self, stop: threading.Event) -> list[float | None]:
+        if self.opts["sections"]:
+            return expand(self.opts["sections"])
         total = int(self.opts["leds_total"])
         if total or any(self.opts[f"leds_{s}"] for s in SIDES):
             return led_positions(self.opts, total)
@@ -235,24 +336,17 @@ class Sync:
                 now = time.monotonic()
                 zones = self._zones
                 # Ohne frische Farben senden wir nichts; WLED kehrt dann zum normalen Licht zurück.
-                if zones and now - self._stamp < 1.5 and now - self._lit < BLACK_TIMEOUT:
-                    goal = [adjust(sample(zones, p), self.opts) for p in pos]
+                if mark := self._marked():
+                    seq, cur = self._send(sock, mark, seq), None
+                elif zones and now - self._stamp < 1.5 and now - self._lit < BLACK_TIMEOUT:
+                    goal = [
+                        [0, 0, 0] if p is None else adjust(sample(zones, p), self.opts) for p in pos
+                    ]
                     a = 1 - math.exp(-(now - last) / tau) if tau > 0 else 1
                     cur = goal if cur is None else [
                         [x + (y - x) * a for x, y in zip(c, g)] for c, g in zip(cur, goal)
                     ]
-                    data = bytes(round(v) for c in cur for v in c)
-                    for off in range(0, len(data), 1440):
-                        part = data[off:off + 1440]
-                        seq = seq % 15 + 1
-                        flags = 0x41 if off + 1440 >= len(data) else 0x40
-                        try:
-                            sock.sendto(
-                                struct.pack("!BBBBIH", flags, seq, 0x0B, 1, off, len(part)) + part,
-                                (self.wled, 4048),
-                            )
-                        except OSError:
-                            break  # Netz kurz weg, nächstes Bild versuchen
+                    seq = self._send(sock, bytes(round(v) for c in cur for v in c), seq)
                 else:
                     cur = None
                 last = now

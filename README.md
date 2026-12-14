@@ -35,16 +35,20 @@ Kopplung und Streifeneinstellungen bleiben erhalten.
 
 ## Streifen einstellen
 
-Über das Zahnrad der Integration, von vorn auf den TV gesehen:
+In der Seitenleiste unter **Ambilight WLED** (nur für Administratoren), von vorn auf den TV gesehen:
 
-- **LEDs gesamt:** Anzahl für den ganzen Streifen, 0 übernimmt sie aus WLED. Gilt nur, wenn alle Seiten auf 0 stehen.
-- **LEDs links/oben/rechts/unten:** Anzahl je Seite. Alle auf 0 verteilt den ganzen Streifen von
-  links über oben nach rechts. Unten hat der TV meist keine Zonen, dort wird zwischen rechts und links gemischt.
-- **Richtung umkehren:** einschalten, wenn die erste LED rechts sitzt.
-- **Glättung:** höhere Werte wirken ruhiger, aber träger.
+1. Vorlage wählen, zum Beispiel *Links, unten, rechts*. Die LED-Anzahl kommt aus WLED.
+2. Sitzt die erste LED (eingekreist) auf der falschen Seite: *Streifenrichtung umkehren*.
+3. LEDs je Abschnitt anpassen und die Griffe am Bildrand dorthin ziehen, wo der Streifen klebt.
+   Eine angetippte LED leuchtet am Streifen 3 Sekunden weiß, alle anderen sind so lange aus.
+4. *Übernehmen*.
 
-Beispiel: gerader Streifen, 4 m, 35 LEDs, mittig unter einem 55-Zoll-TV, Controller rechts:
-links 12, oben 11, rechts 12, unten 0, Richtung umkehren an, Glättung 150 ms.
+Abschnitte können auch *dunkel* bleiben, etwa für LEDs hinter dem Standfuß. Solange nichts gespeichert ist,
+läuft der ganze Streifen von links über oben nach rechts. Einstellungen aus Version 0.1 gelten weiter.
+Unten hat der TV meist keine Zonen, dort wird zwischen rechts und links gemischt.
+
+Helligkeit, Sättigung, Gamma und Glättung stehen unter dem Zahnrad der Integration.
+An der WLED-Konfiguration wird nichts geändert.
 
 ## Ohne Home Assistant
 

@@ -27,6 +27,6 @@ async def test_flow(hass):
         r=await F.async_configure(r["flow_id"],i); r=await F.async_configure(r["flow_id"],{"pin":"2"}); assert r["type"]=="create_entry",r
         await hass.async_block_till_done()
         e=hass.config_entries.async_entries(D)[0]
-        r=await hass.config_entries.options.async_init(e.entry_id); r=await hass.config_entries.options.async_configure(r["flow_id"],{"leds_left":0,"leds_top":35,"leds_right":0,"leds_bottom":0,"reverse":True,"offset":0,"brightness":80,"saturation":100,"gamma":1.0,"smoothing_ms":150}); assert r["type"]=="create_entry"
-        await hass.async_block_till_done(); assert e.runtime_data.opts["leds_top"]==35
+        r=await hass.config_entries.options.async_init(e.entry_id); r=await hass.config_entries.options.async_configure(r["flow_id"],{"brightness":80,"saturation":100,"gamma":1.0,"smoothing_ms":150}); assert r["type"]=="create_entry"
+        await hass.async_block_till_done(); assert e.runtime_data.opts["brightness"]==80
         assert await hass.config_entries.async_unload(e.entry_id)

@@ -8,7 +8,6 @@ from unittest.mock import patch
 
 import pytest
 import requests
-from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.ambilight_wled import core
 from custom_components.ambilight_wled.const import OPTIONS
@@ -128,14 +127,3 @@ def test_led_count(opts, expected, asks_wled):
     with patch.object(core, "wled_info", return_value={"count": 35}) as info:
         assert len(sync._positions(threading.Event())) == expected
     assert info.called == asks_wled
-
-
-async def test_options_form_offers_total(hass, enable_custom_integrations):
-    entry = MockConfigEntry(domain="ambilight_wled", data={
-        "tv_ip": "tv", "wled_ip": "wled", "user": "u", "key": "k"})
-    entry.add_to_hass(hass)
-    flow = hass.config_entries.options
-    form = await flow.async_init(entry.entry_id)
-    values = form["data_schema"]({"leds_total": 42})
-    result = await flow.async_configure(form["flow_id"], values)
-    assert result["type"] == "create_entry" and entry.options["leds_total"] == 42
