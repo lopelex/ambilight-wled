@@ -9,6 +9,8 @@ Getestet mit einem Philips 55PML9308/12 (API 6.1, Linux) und WLED 16.0.1 auf ein
 
 ## Installation in Home Assistant
 
+Benötigt Home Assistant 2024.12 oder neuer.
+
 ### Über HACS
 
 1. HACS öffnen, oben rechts im Drei-Punkte-Menü *Benutzerdefinierte Repositories* wählen.
