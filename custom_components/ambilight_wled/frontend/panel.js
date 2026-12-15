@@ -89,7 +89,7 @@ export const PRESETS = {
 
 const TEXT = {
   de: {
-    intro: "Ziehe die Griffe am Bildrand, bis jeder Abschnitt dort liegt, wo er am TV klebt. Ansicht von vorn. Gefüllter Griff = Anfang, hohler Griff = Ende. Tippe eine LED an, dann leuchtet sie am Streifen 3 Sekunden weiß.",
+    intro: "Ziehe die Griffe am Bildrand, bis jeder Abschnitt dort liegt, wo du ihn haben möchtest. Ansicht von vorn. Gefüllter Griff = Anfang, hohler Griff = Ende. Tippe eine LED an, dann leuchtet sie am Streifen 3 Sekunden weiß.",
     presets: "Vorlage", lor: "Links, oben, rechts", lur: "Links, unten, rechts", all: "Rundum", line: "Gerader Streifen",
     reverse: "Streifenrichtung umkehren", sections: "Abschnitte ab der ersten LED", add: "Abschnitt hinzufügen",
     leds: "LEDs", dark: "dunkel", flip: "Richtung umkehren", remove: "Entfernen", section: "Abschnitt", start: "Anfang", end: "Ende",
@@ -106,7 +106,7 @@ const TEXT = {
     none: "Keine eingerichtete Integration gefunden.", unsaved: "Die Änderungen sind noch nicht übernommen. Trotzdem das Gerät wechseln?", lost: "Keine Verbindung zur Integration, versuche es weiter …", loading: "Lädt …", error: "Fehler", retry: "Neu laden", device: "Gerät", first: "Erste LED", view: "TV mit LED-Streifen",
   },
   en: {
-    intro: "Drag the handles along the screen edge until each section sits where it is mounted on the TV. Front view. Filled handle = start, hollow handle = end. Tap an LED to light it up white on the strip for 3 seconds.",
+    intro: "Drag the handles along the screen edge until each section sits where you want it. Front view. Filled handle = start, hollow handle = end. Tap an LED to light it up white on the strip for 3 seconds.",
     presets: "Template", lor: "Left, top, right", lur: "Left, bottom, right", all: "All around", line: "Straight strip",
     reverse: "Reverse strip direction", sections: "Sections from the first LED", add: "Add section",
     leds: "LEDs", dark: "dark", flip: "Reverse direction", remove: "Remove", section: "Section", start: "Start", end: "End",
@@ -185,9 +185,15 @@ class AmbilightWledPanel extends (globalThis.HTMLElement ?? Object) {
 
   connectedCallback() {
     if (this._hass && !this._t) this._init();
-    else if (this._svg) this._poll();
+    else if (this._svg) this._subscribe();
+    document.addEventListener("visibilitychange", this._visible);
   }
-  disconnectedCallback() { clearTimeout(this._timer); this._pollId = null; }
+  disconnectedCallback() {
+    this._unsubscribe();
+    document.removeEventListener("visibilitychange", this._visible);
+  }
+  // Unsichtbarer Tab: nichts schicken lassen.
+  _visible = () => (document.hidden ? this._unsubscribe() : this._svg && this._subscribe());
 
   _call(type, data = {}) { return this._hass.callWS({ type: `ambilight_wled/${type}`, ...data }); }
 
@@ -206,7 +212,7 @@ class AmbilightWledPanel extends (globalThis.HTMLElement ?? Object) {
     this._entry = this._entries[0].entry_id;
     this._build();
     await this._loadLayout();
-    if (this.isConnected) this._poll();  // Seite inzwischen verlassen: nicht weiter abfragen
+    if (this.isConnected) this._subscribe();  // Seite inzwischen verlassen: nichts anmelden
   }
 
   _fail(err, retry) {
@@ -219,7 +225,7 @@ class AmbilightWledPanel extends (globalThis.HTMLElement ?? Object) {
     const t = this._t, btn = (text, onclick, className = "") => html("button", { type: "button", textContent: text, onclick, className });
     const device = html("select", { onchange: () => {
       if ((this._dirty() || this._settingsDirty()) && !confirm(this._t.unsaved)) { device.value = this._entry; return; }
-      this._entry = device.value; this._zones = []; this._syncUnknown(); this._loadLayout();
+      this._entry = device.value; this._zones = []; this._syncUnknown(); this._loadLayout(); this._subscribe();
     } },
       ...this._entries.map((e) => html("option", { value: e.entry_id, textContent: e.title })));
     this._svg = svg("svg", { viewBox: `${-MARGIN} ${-MARGIN} ${W + 2 * MARGIN} ${H + 2 * MARGIN}`, role: "group", "aria-label": t.view });
@@ -510,27 +516,39 @@ class AmbilightWledPanel extends (globalThis.HTMLElement ?? Object) {
     } catch (err) { this._message = `${this._t.error}: ${err.message || err}`; this._update(); }
   }
 
-  /** Farben auffrischen, solange die Seite sichtbar ist. */
-  async _poll() {
-    clearTimeout(this._timer);
-    const id = this._pollId = {};
-    let delay = 250;
-    if (!document.hidden) {
-      const entry = this._entry;
-      try {
-        const state = await this._call("colors", { entry_id: entry }), { running, zones } = state;
-        if (entry === this._entry) {
-          this._zones = zones; this._showSync(state);
-          this._live.textContent = zones.length ? "" : running ? this._t.waiting : this._t.off;
-        }
-      } catch { // z. B. während die Integration neu lädt
-        this._zones = []; delay = 1000;
-        if (entry === this._entry) { this._live.textContent = this._t.lost; this._syncUnknown(this._t.lost); }
-      }
-      if (this._pollId !== id) return;
-      this._paint();
+  /** Die Integration schickt Farben und Zustand, sobald sich etwas ändert; die Seite fragt nicht nach. */
+  async _subscribe() {
+    this._unsubscribe();
+    if (!this.isConnected || document.hidden || !this._entry) return;
+    const entry = this._entry, sub = this._sub = {};
+    try {
+      const unsub = await this._hass.connection.subscribeMessage((state) => this._state(entry, state),
+        { type: "ambilight_wled/subscribe", entry_id: entry });
+      if (this._sub === sub) sub.unsub = unsub; else unsub();
+    } catch { // z. B. Eintrag gelöscht: später erneut versuchen
+      if (this._sub !== sub) return;
+      this._state(entry, { loaded: false });
+      this._retry = setTimeout(() => this._subscribe(), 2000);
     }
-    this._timer = setTimeout(() => this._poll(), delay);
+  }
+
+  _unsubscribe() {
+    clearTimeout(this._retry);
+    const sub = this._sub;
+    this._sub = null;
+    sub?.unsub?.().catch?.(() => {});
+  }
+
+  _state(entry, state) {
+    if (entry !== this._entry || !this._svg) return;
+    const t = this._t;
+    if (state.loaded) {
+      this._zones = state.zones; this._showSync(state);
+      this._live.textContent = state.zones.length ? "" : state.running ? t.waiting : t.off;
+    } else { // während die Integration neu lädt
+      this._zones = []; this._live.textContent = t.lost; this._syncUnknown(t.lost);
+    }
+    this._paint();
   }
 
   _paint() {

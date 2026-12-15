@@ -13,7 +13,7 @@ from homeassistant.components.frontend import DATA_PANELS
 from homeassistant.helpers import entity_registry as er
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.setup import async_setup_component
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant_custom_component.common import MockConfigEntry, async_fire_time_changed
 
 from custom_components.ambilight_wled import core, panel
 from custom_components.ambilight_wled.const import FORM_OPTIONS, FORM_RANGES, OPTIONS
@@ -337,26 +337,55 @@ async def test_two_entries_start_together(hass, enable_custom_integrations):
     assert "ambilight-wled" not in hass.data[DATA_PANELS]
 
 
-async def test_colors_and_identify(hass, entry, hass_ws_client):
+async def test_subscribe_pushes_changes(hass, entry, hass_ws_client, freezer):
+    """Die Integration schickt neue Farben von selbst; ohne Änderung kommt nichts."""
     client = await hass_ws_client(hass)
     sync = entry.runtime_data
-    assert (await call(client, "colors", entry_id=entry.entry_id))["result"] == {
-        "running": False, "zones": [], "tv_online": False, "fps": 0.0}
+    await client.send_json_auto_id({"type": "ambilight_wled/subscribe", "entry_id": entry.entry_id})
+    sub = (await client.receive_json())["id"]
+    first = await client.receive_json()
+    assert first["id"] == sub and first["event"] == {
+        "loaded": True, "running": False, "tv_online": False, "fps": 0.0, "zones": []}
+
+    async def tick():
+        freezer.tick(0.1)
+        async_fire_time_changed(hass)
+        await hass.async_block_till_done()
+
     sync.tv_online, sync.fps = True, 28.5
     with patch.object(core.Sync, "colors", ZONES), patch.object(core.Sync, "running", True):
-        answer = await call(client, "colors", entry_id=entry.entry_id)
-    assert answer["result"] == {
-        "running": True, "zones": json.loads(json.dumps(ZONES)), "tv_online": True, "fps": 28.5}
-    with patch.object(sync, "identify") as identify:
+        await tick()
+        event = (await client.receive_json())["event"]
+        assert event == {"loaded": True, "running": True, "tv_online": True, "fps": 28.5,
+                         "zones": json.loads(json.dumps(ZONES))}
+        await tick()  # nichts geändert: keine Nachricht
+        await client.send_json_auto_id({"type": "ping"})
+        assert (await client.receive_json())["type"] == "pong"
+
+    # Während die Integration neu lädt
+    await hass.config_entries.async_unload(entry.entry_id)
+    await tick()
+    assert (await client.receive_json())["event"] == {"loaded": False}
+
+    await client.send_json_auto_id({"type": "unsubscribe_events", "subscription": sub})
+    assert (await client.receive_json())["success"]
+    await tick()
+    await client.send_json_auto_id({"type": "ping"})
+    assert (await client.receive_json())["type"] == "pong"  # nach dem Abmelden kommt nichts mehr
+
+
+async def test_identify(hass, entry, hass_ws_client):
+    client = await hass_ws_client(hass)
+    with patch.object(entry.runtime_data, "identify") as identify:
         assert (await call(client, "identify", entry_id=entry.entry_id, led=3, count=35))["success"]
     identify.assert_called_once_with(3, 35)
-    assert (await call(client, "colors", entry_id="x"))["error"]["code"] == "not_found"
+    assert (await call(client, "subscribe", entry_id="x"))["error"]["code"] == "not_found"
 
 
 async def test_commands_need_admin(hass, entry, hass_ws_client, hass_read_only_access_token):
     client = await hass_ws_client(hass, hass_read_only_access_token)
     for command, data in (("entries", {}), ("layout", {"entry_id": entry.entry_id}),
-                          ("colors", {"entry_id": entry.entry_id}),
+                          ("subscribe", {"entry_id": entry.entry_id}),
                           ("save", {"entry_id": entry.entry_id, "sections": U_SHAPE}),
                           ("settings", {"entry_id": entry.entry_id, "settings": FORM_OPTIONS}),
                           ("identify", {"entry_id": entry.entry_id, "led": 0, "count": 1})):

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import timedelta
 from hashlib import sha256
 from pathlib import Path
 from typing import Any
@@ -14,6 +15,7 @@ from homeassistant.components.http import StaticPathConfig
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.event import async_track_time_interval
 
 from .const import CONF_SECTIONS, CONF_WLED, DOMAIN, FORM_OPTIONS, FORM_RANGES, LEGACY_OPTIONS, OPTIONS
 from .core import PERIMETER, legacy_sections, wled_info
@@ -23,6 +25,7 @@ SCRIPT = Path(__file__).parent / "frontend" / "panel.js"
 SCRIPT_URL = "/ambilight_wled_static/panel.js"
 MAX_LEDS = 4096
 PANEL_LOCK = "ambilight_wled_panel_lock"
+PUSH_INTERVAL = timedelta(milliseconds=100)
 
 
 def _check_section(s: dict[str, Any]) -> dict[str, Any]:
@@ -69,7 +72,7 @@ SETTINGS = vol.Schema({
 
 @callback
 def async_setup_commands(hass: HomeAssistant) -> None:
-    for command in (ws_entries, ws_layout, ws_colors, ws_save, ws_settings, ws_identify):
+    for command in (ws_entries, ws_layout, ws_subscribe, ws_save, ws_settings, ws_identify):
         websocket_api.async_register_command(hass, command)
 
 
@@ -150,14 +153,35 @@ async def ws_layout(hass, connection, msg) -> None:
 
 
 @websocket_api.websocket_command(
-    {vol.Required("type"): "ambilight_wled/colors", vol.Required("entry_id"): str})
+    {vol.Required("type"): "ambilight_wled/subscribe", vol.Required("entry_id"): str})
 @websocket_api.require_admin
 @callback
-def ws_colors(hass, connection, msg) -> None:
-    if entry := _entry(hass, connection, msg, loaded=True):
-        sync = entry.runtime_data
-        connection.send_result(msg["id"], {
-            "running": sync.running, "zones": sync.colors, "tv_online": sync.tv_online, "fps": sync.fps})
+def ws_subscribe(hass, connection, msg) -> None:
+    """Schickt der Seite Farben und Zustand, sobald sich etwas ändert (höchstens alle 100 ms).
+
+    Die Farben kommen aus dem Speicher der Synchronisation; der TV wird dafür nicht abgefragt.
+    """
+    if (entry := _entry(hass, connection, msg, loaded=False)) is None:
+        return
+    last: dict | None = None
+
+    @callback
+    def push(_now=None) -> None:
+        nonlocal last
+        # Nach dem Speichern lädt die Integration neu; dann gilt die neue Synchronisation.
+        if entry.state is not ConfigEntryState.LOADED:
+            state: dict[str, Any] = {"loaded": False}
+        else:
+            sync = entry.runtime_data
+            state = {"loaded": True, "running": sync.running, "tv_online": sync.tv_online,
+                     "fps": sync.fps, "zones": sync.colors}
+        if state != last:
+            last = state
+            connection.send_message(websocket_api.event_message(msg["id"], state))
+
+    connection.subscriptions[msg["id"]] = async_track_time_interval(hass, push, PUSH_INTERVAL)
+    connection.send_result(msg["id"])
+    push()
 
 
 @websocket_api.websocket_command({
