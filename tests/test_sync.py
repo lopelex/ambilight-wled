@@ -69,6 +69,23 @@ def test_standalone_survives_bad_answer(body, tmp_path, monkeypatch):
     assert len(sync.zones) == 4
 
 
+def test_standalone_slows_down_on_503(tmp_path, monkeypatch):
+    path = Path(__file__).parents[1] / "standalone" / "ambilight_wled.py"
+    spec = importlib.util.spec_from_file_location("ambilight_standalone", path)
+    app = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(app)
+    creds = tmp_path / "credentials.json"
+    creds.write_text('{"user": "u", "key": "k"}')
+    monkeypatch.setattr(app, "CREDS", creds)
+    monkeypatch.setattr(app.time, "sleep", lambda _s: None)
+    sync = app.Sync({**app.DEFAULTS, "tv_ip": "tv", "tv_requests": 1})
+    answers = [response({}, 503), response({}, 503), response(GOOD), SystemExit]
+    with patch.object(requests.Session, "get", side_effect=answers):
+        with pytest.raises(SystemExit):
+            sync.read_tv()
+    assert sync.throttle == 2 and len(sync.zones) == 4  # zwei 503 kurz hintereinander zählen einmal
+
+
 def test_late_answer_does_not_replace_newer_frame():
     """Bei mehreren Verbindungen kann eine ältere Abfrage später ankommen; sie wird verworfen."""
     sync = core.Sync("tv", "127.0.0.1", "u", "k", {**OPTIONS, "tv_requests": 2, "tv_fps": 10})
@@ -169,6 +186,54 @@ def test_offline_tv_is_probed_rarely():
         threading.Timer(0.3, stop.set).start()
         sync._read(stop)
     assert 20 in waits and 5 not in waits
+
+
+def test_busy_tv_slows_polling_down(monkeypatch):
+    """HTTP 503: Takt verdoppeln, höchstens bis THROTTLE_MAX; gute Antworten halten ihn erst einmal."""
+    monkeypatch.setattr(core, "THROTTLE_STEP", 0)
+    sync = make_sync()
+    read(sync, [response({}, 503)] * 2 + [response(GOOD)])
+    assert sync.throttle == 4 and sync.tv_online
+    read(sync, [response({}, 503)] * 6)
+    assert sync.throttle == core.THROTTLE_MAX
+
+
+def test_simultaneous_503_count_once():
+    sync = make_sync()
+    read(sync, [response({}, 503)] * 3)
+    assert sync.throttle == 2
+
+
+def test_quiet_tv_speeds_up_again(monkeypatch):
+    sync = make_sync()
+    read(sync, [response({}, 503), response(GOOD)])
+    assert sync.throttle == 2
+    monkeypatch.setattr(core, "THROTTLE_RECOVER", 0)
+    read(sync, [response(GOOD)])
+    assert sync.throttle == 1
+
+
+def test_throttled_tv_is_polled_less_often():
+    """Nach einem 503 nur noch etwa die halbe Abfragerate."""
+    sync = core.Sync("tv", "127.0.0.1", "u", "k", {**OPTIONS, "tv_requests": 1, "tv_fps": 40})
+    stop, count = threading.Event(), []
+
+    def get(*_args, **_kwargs):
+        count.append(None)
+        return response({}, 503) if len(count) == 1 else response(GOOD)
+
+    with patch.object(requests.Session, "get", side_effect=get):
+        threading.Timer(1.0, stop.set).start()
+        sync._read(stop)
+    assert 15 <= len(count) <= 25
+
+
+def test_stop_resets_throttle():
+    sync = make_sync()
+    sync.throttle = 4
+    sync._stop = threading.Event()
+    sync.stop()
+    assert sync.throttle == 1
 
 
 def warnings(caplog):

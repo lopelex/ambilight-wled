@@ -170,6 +170,8 @@ class Sync:
         n = max(1, int(self.cfg["tv_requests"]))
         interval = n / max(1, self.cfg["tv_fps"])
         self.lock, self.sent, self.shown, self.fails, self.online = threading.Lock(), 0, 0, 0, None
+        # Drosselung bei HTTP 503: Takt verdoppeln (höchstens 1x/s, bis 8x), nach 30 s Ruhe halbieren.
+        self.throttle, self.slowed, self.calm = 1, 0.0, 0.0
         self.t_log = self.t0 = time.monotonic()
         for i in range(1, n):
             threading.Thread(target=self.poll, args=(i * interval / n, interval, n), daemon=True).start()
@@ -200,12 +202,19 @@ class Sync:
                 ticket = self.sent
             try:
                 r = s.get(url, timeout=(2, 2))
+                if r.status_code == 503:
+                    self.slow_down()
                 r.raise_for_status()
                 zones = zones_from_tv(r.json())
                 if not zones:
                     raise ValueError("keine Ambilight-Zonen")
                 with self.lock:
                     self.fails = 0
+                    now = time.monotonic()
+                    if self.throttle > 1 and now - self.calm >= 30:
+                        self.throttle, self.calm = self.throttle // 2, now
+                        if self.throttle == 1:
+                            log("TV antwortet wieder zuverlässig, volle Bildrate.")
                     if ticket > self.shown:  # ältere, verspätete Antworten verwerfen
                         now = time.monotonic()
                         if any(max(c) > 3 for _, c in zones) or not self.online:
@@ -228,8 +237,18 @@ class Sync:
                 if t - self.t_log >= 10:
                     self.fps, self.frames, self.t_log = self.frames / (t - self.t_log), 0, t
             now = time.monotonic()
-            due = max(due + interval, now)  # länger gelaufen: sofort weiter
+            due = max(due + interval * self.throttle, now)  # länger gelaufen: sofort weiter
             time.sleep(max(0, due - now))
+
+    def slow_down(self):
+        """TV überlastet (HTTP 503): seltener abfragen."""
+        with self.lock:
+            now = self.calm = time.monotonic()
+            # Mehrere Verbindungen bekommen oft gleichzeitig 503; das zählt nur einmal.
+            if self.throttle >= 8 or now - self.slowed < 1:
+                return
+            self.throttle, self.slowed = self.throttle * 2, now
+            log(f"TV ist überlastet (HTTP 503), frage nur noch mit 1/{self.throttle} der Bildrate ab.")
 
     def active(self):
         now = time.monotonic()

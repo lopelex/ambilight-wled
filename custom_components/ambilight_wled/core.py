@@ -26,6 +26,12 @@ SIDES = {"left": (0, 9), "top": (9, 16), "right": (25, 9), "bottom": (34, 16)}
 PERIMETER = 50
 BLACK_TIMEOUT = 60
 IDENTIFY_SECONDS = 3
+# Antwortet der TV mit 503 (überlastet), wird der Abfragetakt verdoppelt, höchstens einmal je
+# THROTTLE_STEP Sekunden und bis zum Faktor THROTTLE_MAX. Nach THROTTLE_RECOVER Sekunden ohne 503
+# wird er wieder halbiert, bis die eingestellte Bildrate erreicht ist.
+THROTTLE_MAX = 8
+THROTTLE_STEP = 1.0
+THROTTLE_RECOVER = 30.0
 
 
 class PairError(Exception):
@@ -201,6 +207,8 @@ class _Reads:
         self.limit = 3 * connections  # so viele Fehler am Stück gelten als "TV weg"
         self.denied = False
         self.since = time.monotonic()
+        self.slowed = 0.0  # letzte Verdopplung des Abfragetakts
+        self.calm = 0.0  # letztes 503 oder letzte Halbierung
 
 
 class Sync:
@@ -210,6 +218,7 @@ class Sync:
         self.tv, self.wled, self.user, self.key, self.opts = tv, wled, user, key, opts
         self.tv_online = False
         self.fps = 0.0
+        self.throttle = 1  # 1 = volle Abfragerate, 2 = halbe usw.
         self._zones: list | None = None
         self._stamp = self._lit = 0.0
         self._stop: threading.Event | None = None
@@ -296,7 +305,7 @@ class Sync:
                 self._mark = None
             for t in self._threads:
                 t.join(6)
-            self._stop, self.tv_online, self.fps = None, False, 0.0
+            self._stop, self.tv_online, self.fps, self.throttle = None, False, 0.0, 1
 
     def _read(self, stop: threading.Event) -> None:
         """Fragt den TV über mehrere Verbindungen zeitversetzt ab.
@@ -341,6 +350,8 @@ class Sync:
                         _LOGGER.warning(
                             "TV lehnt den Zugang ab (HTTP %s). Falls das so bleibt, die "
                             "Integration löschen und neu koppeln", r.status_code)
+                if r.status_code == 503:
+                    self._slow_down(reads)
                 r.raise_for_status()
                 zones = zones_from_tv(r.json())
                 if len(zones) < 2:
@@ -349,6 +360,7 @@ class Sync:
                     if stop.is_set():  # stop() hat schon aufgeräumt
                         return
                     reads.fails, reads.denied = 0, False
+                    self._speed_up(reads)
                     # Eine ältere Abfrage, die erst jetzt ankommt, würde das Bild zurückspringen lassen.
                     if ticket > reads.shown:
                         now = time.monotonic()
@@ -376,8 +388,28 @@ class Sync:
             # Fester Takt je Verbindung, damit die Verbindungen gegeneinander versetzt bleiben.
             # Ist eine Abfrage länger gelaufen, geht die nächste sofort los.
             now = time.monotonic()
-            due = max(due + interval, now)
+            due = max(due + interval * self.throttle, now)
             stop.wait(max(0.001, due - now))
+
+    def _slow_down(self, reads: _Reads) -> None:
+        """TV überlastet (HTTP 503): seltener abfragen."""
+        with reads.lock:
+            now = time.monotonic()
+            reads.calm = now
+            # Mehrere Verbindungen bekommen oft gleichzeitig 503; das zählt nur einmal.
+            if self.throttle >= THROTTLE_MAX or now - reads.slowed < THROTTLE_STEP:
+                return
+            self.throttle, reads.slowed = self.throttle * 2, now
+            throttle = self.throttle
+        _LOGGER.info("TV ist überlastet (HTTP 503), frage nur noch mit 1/%s der Bildrate ab", throttle)
+
+    def _speed_up(self, reads: _Reads) -> None:
+        """Nach einer ruhigen Zeit wieder schneller abfragen. Aufruf mit reads.lock."""
+        now = time.monotonic()
+        if self.throttle > 1 and now - reads.calm >= THROTTLE_RECOVER:
+            self.throttle, reads.calm = self.throttle // 2, now
+            if self.throttle == 1:
+                _LOGGER.info("TV antwortet wieder zuverlässig, volle Bildrate")
 
     def _layout(self, stop: threading.Event, out: dict) -> None:
         """Legt out["pos"] fest, die Randposition jeder LED (None = dunkel).

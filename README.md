@@ -55,6 +55,8 @@ Der TV baut für jede Abfrage eine neue verschlüsselte Verbindung auf und brauc
 Eine einzelne Verbindung schafft so nur etwa 18 Bilder pro Sekunde. Darum laufen standardmäßig
 2 Abfragen zeitversetzt (*Gleichzeitige TV-Abfragen*), das ergibt rund 30 Bilder pro Sekunde
 (*TV-Abfragen pro Sekunde*, Standard 30). Wird der TV dabei träge, 1 Abfrage und 20 pro Sekunde einstellen.
+Meldet der TV, dass er überlastet ist (HTTP 503), fragt die Integration nur noch halb so oft ab, bei
+weiteren 503 bis auf ein Achtel. Nach 30 Sekunden ohne 503 wird sie schrittweise wieder schneller.
 An der WLED-Konfiguration wird nichts geändert.
 
 ## Ohne Home Assistant
