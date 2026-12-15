@@ -98,6 +98,11 @@ const TEXT = {
     fewer: (n) => `${n} LEDs sind nicht zugeordnet und bleiben dunkel.`, more: (n) => `${n} LEDs zu viel. WLED hat weniger.`,
     offline: "WLED ist nicht erreichbar, die LED-Anzahl kann gerade nicht geprüft werden.",
     off: "Die Synchronisation ist aus. Farben erscheinen hier, wenn sie läuft.", waiting: "Der TV liefert gerade keine Farben.",
+    sync: "Synchronisation", syncLive: (fps) => `Läuft, TV verbunden${fps ? ` · ${fps} Bilder pro Sekunde` : ""}`,
+    syncWait: "Läuft, wartet auf Farben vom TV", syncOff: "Aus", noSwitch: "Der Schalter ist deaktiviert oder fehlt.",
+    settings: "Einstellungen", save: "Speichern", settingsHint: "Speichern startet die Synchronisation kurz neu. Der TV braucht gut 50 ms je Abfrage: eine Verbindung schafft etwa 18 pro Sekunde, zwei rund 30.",
+    labels: { brightness: "Helligkeit (%)", saturation: "Sättigung (%)", gamma: "Gamma", smoothing_ms: "Glättung (ms)", tv_fps: "TV-Abfragen pro Sekunde", tv_requests: "Gleichzeitige TV-Abfragen", led_fps: "LED-Bilder pro Sekunde" },
+    range: (a, b) => `${a} bis ${b}`,
     none: "Keine eingerichtete Integration gefunden.", unsaved: "Die Änderungen sind noch nicht übernommen. Trotzdem das Gerät wechseln?", lost: "Keine Verbindung zur Integration, versuche es weiter …", loading: "Lädt …", error: "Fehler", retry: "Neu laden", device: "Gerät", first: "Erste LED", view: "TV mit LED-Streifen",
   },
   en: {
@@ -110,6 +115,11 @@ const TEXT = {
     fewer: (n) => `${n} LEDs are not assigned and stay dark.`, more: (n) => `${n} LEDs too many. WLED has fewer.`,
     offline: "WLED cannot be reached, so the LED count cannot be checked right now.",
     off: "Sync is off. Colours appear here while it is running.", waiting: "The TV is not sending colours right now.",
+    sync: "Sync", syncLive: (fps) => `Running, TV connected${fps ? ` · ${fps} frames per second` : ""}`,
+    syncWait: "Running, waiting for colours from the TV", syncOff: "Off", noSwitch: "The switch is disabled or missing.",
+    settings: "Settings", save: "Save", settingsHint: "Saving briefly restarts the sync. The TV needs a little over 50 ms per request: one connection manages about 18 per second, two around 30.",
+    labels: { brightness: "Brightness (%)", saturation: "Saturation (%)", gamma: "Gamma", smoothing_ms: "Smoothing (ms)", tv_fps: "TV requests per second", tv_requests: "Concurrent TV requests", led_fps: "LED frames per second" },
+    range: (a, b) => `${a} to ${b}`,
     none: "No configured integration found.", unsaved: "The changes are not applied yet. Switch device anyway?", lost: "No connection to the integration, retrying …", loading: "Loading …", error: "Error", retry: "Reload", device: "Device", first: "First LED", view: "TV with LED strip",
   },
 };
@@ -138,6 +148,9 @@ button.primary { background: var(--primary-color, #03a9f4); color: var(--text-pr
 input[type=number] { width: 84px; } label { display: inline-flex; align-items: center; gap: 6px; min-height: 40px; }
 .spacer { flex: 1; } .muted { color: var(--secondary-text-color, #666); } .error { color: var(--error-color, #c62828); }
 .status { min-height: 1.5em; margin: 8px 0 0; } .actions { margin-top: 12px; }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 4px 24px; }
+.grid label { justify-content: space-between; } .grid input.bad { border-color: var(--error-color, #c62828); }
+.switch { font-size: 16px; font-weight: 500; gap: 12px; } .switch input { width: 22px; height: 22px; accent-color: var(--primary-color, #03a9f4); }
 [hidden] { display: none !important; }`;
 
 const SVG = "http://www.w3.org/2000/svg";
@@ -205,8 +218,8 @@ class AmbilightWledPanel extends (globalThis.HTMLElement ?? Object) {
   _build() {
     const t = this._t, btn = (text, onclick, className = "") => html("button", { type: "button", textContent: text, onclick, className });
     const device = html("select", { onchange: () => {
-      if (this._dirty() && !confirm(this._t.unsaved)) { device.value = this._entry; return; }
-      this._entry = device.value; this._zones = []; this._loadLayout();
+      if ((this._dirty() || this._settingsDirty()) && !confirm(this._t.unsaved)) { device.value = this._entry; return; }
+      this._entry = device.value; this._zones = []; this._syncUnknown(); this._loadLayout();
     } },
       ...this._entries.map((e) => html("option", { value: e.entry_id, textContent: e.title })));
     this._svg = svg("svg", { viewBox: `${-MARGIN} ${-MARGIN} ${W + 2 * MARGIN} ${H + 2 * MARGIN}`, role: "group", "aria-label": t.view });
@@ -224,8 +237,15 @@ class AmbilightWledPanel extends (globalThis.HTMLElement ?? Object) {
     this._list = html("div");
     this._apply = btn(t.apply, () => this._save(), "primary");
     this._discard = btn(t.discard, () => { this._sections = JSON.parse(this._saved); this._changed(true); });
+    this._toggle = html("input", { type: "checkbox", role: "switch", disabled: true, onchange: () => this._switchTo(this._toggle.checked) });
+    this._syncState = html("span", { className: "muted" });
+    this._fields = html("div", { className: "grid" });
+    this._saveSettings = btn(t.save, () => this._storeSettings(), "primary");
+    this._resetSettings = btn(t.discard, () => this._renderSettings());
+    this._settingsStatus = html("p", { className: "muted status", role: "status" });
     this._main.replaceChildren(
       html("label", { hidden: this._entries.length < 2 }, t.device, device),
+      html("div", { className: "card row" }, html("label", { className: "switch" }, this._toggle, t.sync), this._syncState),
       html("div", { className: "card" }, html("p", { textContent: t.intro }), this._svg, this._live),
       html("div", { className: "card" }, html("h2", { textContent: t.presets }),
         html("div", { className: "row" }, ...Object.entries(PRESETS).map(([key, ranges]) => btn(t[key], () => {
@@ -233,7 +253,83 @@ class AmbilightWledPanel extends (globalThis.HTMLElement ?? Object) {
         })), btn(t.reverse, () => { this._sections = reverse(this._sections); this._changed(true); }))),
       html("div", { className: "card" }, html("h2", { textContent: t.sections }), this._list,
         html("div", { className: "row section" }, btn(t.add, () => this._add())), this._count,
-        html("div", { className: "row actions" }, this._apply, this._discard), this._status));
+        html("div", { className: "row actions" }, this._apply, this._discard), this._status),
+      html("div", { className: "card" }, html("h2", { textContent: t.settings }), html("p", { className: "muted", textContent: t.settingsHint }),
+        this._fields, html("div", { className: "row actions" }, this._saveSettings, this._resetSettings), this._settingsStatus));
+  }
+
+  /** Schalter der Integration bedienen, damit sein Zustand auch nach einem Neustart stimmt. */
+  async _switchTo(on) {
+    const entry = this._entry;
+    this._toggle.disabled = true; this._switching = true; this._switchError = "";
+    try {
+      await this._hass.callService("switch", on ? "turn_on" : "turn_off", { entity_id: this._switch });
+      if (entry === this._entry) this._running = on;
+    } catch (err) { if (entry === this._entry) this._switchError = `${this._t.error}: ${err.message || err}`; }
+    this._switching = false; this._showSync();
+  }
+
+  _showSync(state) {
+    if (state) Object.assign(this, { _running: state.running, _online: state.tv_online, _fps: state.fps });
+    if (this._switching) return;
+    const t = this._t;
+    const known = this._running !== undefined;  // unbekannt: Gerät gewechselt oder Integration lädt neu
+    this._toggle.disabled = !this._switch || !known;
+    this._toggle.checked = !!this._running;
+    this._syncState.textContent = this._switchError || (!this._switch ? t.noSwitch : !known ? this._syncNote || t.loading
+      : !this._running ? t.syncOff : this._online ? t.syncLive(this._fps) : t.syncWait);
+  }
+
+  _syncUnknown(note = "") {
+    Object.assign(this, { _running: undefined, _online: undefined, _fps: undefined, _syncNote: note });
+    this._showSync();
+  }
+
+  _renderSettings() {
+    const t = this._t;
+    this._inputs = Object.entries(this._ranges || {}).map(([key, [low, high, float]]) => {
+      const input = html("input", { type: "number", min: low, max: high, step: float ? 0.1 : 1, value: this._settings[key],
+        ariaLabel: t.labels[key], title: t.range(low, high), oninput: () => this._settingsChanged() });
+      input.dataset.key = key;
+      return input;
+    });
+    this._fields.replaceChildren(...this._inputs.map((input) => html("label", {}, t.labels[input.dataset.key], input)));
+    this._settingsMessage = "";
+    this._settingsChanged();
+  }
+
+  /** Eingaben prüfen; null, wenn etwas nicht passt. */
+  _readSettings() {
+    let ok = true;
+    const values = Object.fromEntries((this._inputs || []).map((input) => {
+      const [low, high, float] = this._ranges[input.dataset.key], v = Number(input.value);
+      const good = input.value !== "" && v >= low && v <= high && (float || Number.isInteger(v));
+      input.classList.toggle("bad", !good); ok &&= good;
+      return [input.dataset.key, v];
+    }));
+    return ok ? values : null;
+  }
+  _settingsDirty() {
+    return (this._inputs || []).some((input) => Number(input.value) !== this._settings[input.dataset.key] || input.value === "");
+  }
+
+  _settingsChanged() {
+    const dirty = this._settingsDirty(), values = this._readSettings();
+    if (dirty) this._settingsMessage = "";
+    this._saveSettings.disabled = this._storing || !dirty || !values;
+    this._resetSettings.disabled = this._storing || !dirty;
+    this._settingsStatus.textContent = this._settingsMessage || (dirty ? this._t.changed : "");
+  }
+
+  async _storeSettings() {
+    const settings = this._readSettings(), entry = this._entry;
+    if (!settings) return;
+    this._storing = true; this._settingsChanged();
+    try {
+      await this._call("settings", { entry_id: entry, settings });
+      if (entry === this._entry) { this._settings = settings; this._settingsMessage = this._t.saved; }
+    } catch (err) { this._settingsMessage = `${this._t.error}: ${err.message || err}`; }
+    this._storing = false; this._settingsChanged();
   }
 
   async _loadLayout() {
@@ -242,6 +338,8 @@ class AmbilightWledPanel extends (globalThis.HTMLElement ?? Object) {
       const layout = await this._call("layout", { entry_id: this._entry });
       if (load !== this._load) return;
       this._wled = layout.count;
+      this._switch = layout.switch; this._switchError = ""; this._settings = layout.settings; this._ranges = layout.ranges;
+      this._renderSettings(); this._showSync();
       this._sections = layout.sections.map(normalize);
       this._saved = JSON.stringify(this._sections);
       this._message = "";
@@ -420,14 +518,14 @@ class AmbilightWledPanel extends (globalThis.HTMLElement ?? Object) {
     if (!document.hidden) {
       const entry = this._entry;
       try {
-        const { running, zones } = await this._call("colors", { entry_id: entry });
+        const state = await this._call("colors", { entry_id: entry }), { running, zones } = state;
         if (entry === this._entry) {
-          this._zones = zones;
+          this._zones = zones; this._showSync(state);
           this._live.textContent = zones.length ? "" : running ? this._t.waiting : this._t.off;
         }
       } catch { // z. B. während die Integration neu lädt
         this._zones = []; delay = 1000;
-        if (entry === this._entry) this._live.textContent = this._t.lost;
+        if (entry === this._entry) { this._live.textContent = this._t.lost; this._syncUnknown(this._t.lost); }
       }
       if (this._pollId !== id) return;
       this._paint();

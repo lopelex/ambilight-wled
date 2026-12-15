@@ -13,8 +13,9 @@ from homeassistant.components import frontend, panel_custom, websocket_api
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import entity_registry as er
 
-from .const import CONF_SECTIONS, CONF_WLED, DOMAIN, LEGACY_OPTIONS, OPTIONS
+from .const import CONF_SECTIONS, CONF_WLED, DOMAIN, FORM_OPTIONS, FORM_RANGES, LEGACY_OPTIONS, OPTIONS
 from .core import PERIMETER, legacy_sections, wled_info
 
 URL = "ambilight-wled"
@@ -49,9 +50,26 @@ SECTIONS = vol.All(
 )
 
 
+def _number(kind: type):
+    def check(v: Any) -> int | float:
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or v != v:
+            raise vol.Invalid("Zahl erwartet")
+        if kind is int and v != int(v):
+            raise vol.Invalid("ganze Zahl erwartet")
+        return kind(v)
+    return check
+
+
+# Dieselben Grenzen wie im Zahnrad-Menü.
+SETTINGS = vol.Schema({
+    vol.Required(k): vol.All(_number(kind), vol.Range(low, high))
+    for k, (kind, low, high) in FORM_RANGES.items()
+})
+
+
 @callback
 def async_setup_commands(hass: HomeAssistant) -> None:
-    for command in (ws_entries, ws_layout, ws_colors, ws_save, ws_identify):
+    for command in (ws_entries, ws_layout, ws_colors, ws_save, ws_settings, ws_identify):
         websocket_api.async_register_command(hass, command)
 
 
@@ -117,8 +135,15 @@ async def ws_layout(hass, connection, msg) -> None:
     except (requests.RequestException, ValueError, KeyError, TypeError):
         count = None
     opts = {**OPTIONS, **entry.options}
+    registry = er.async_get(hass)
+    switch = registry.async_get_entity_id("switch", DOMAIN, f"{entry.entry_id}_sync")
+    if switch and (reg := registry.async_get(switch)) and reg.disabled:
+        switch = None  # deaktiviert: die Seite kann nicht darüber schalten
     connection.send_result(msg["id"], {
         "count": count,
+        "switch": switch,
+        "settings": {k: opts[k] for k in FORM_OPTIONS},
+        "ranges": {k: [low, high, kind is float] for k, (kind, low, high) in FORM_RANGES.items()},
         "saved": bool(opts[CONF_SECTIONS]),
         "sections": opts[CONF_SECTIONS] or legacy_sections(opts, count or 0),
     })
@@ -131,7 +156,8 @@ async def ws_layout(hass, connection, msg) -> None:
 def ws_colors(hass, connection, msg) -> None:
     if entry := _entry(hass, connection, msg, loaded=True):
         sync = entry.runtime_data
-        connection.send_result(msg["id"], {"running": sync.running, "zones": sync.colors})
+        connection.send_result(msg["id"], {
+            "running": sync.running, "zones": sync.colors, "tv_online": sync.tv_online, "fps": sync.fps})
 
 
 @websocket_api.websocket_command({
@@ -147,6 +173,20 @@ def ws_save(hass, connection, msg) -> None:
         # Der Update-Listener lädt die Integration danach neu.
         hass.config_entries.async_update_entry(
             entry, options={**options, CONF_SECTIONS: msg["sections"]})
+        connection.send_result(msg["id"])
+
+
+@websocket_api.websocket_command({
+    vol.Required("type"): "ambilight_wled/settings",
+    vol.Required("entry_id"): str,
+    vol.Required("settings"): SETTINGS,
+})
+@websocket_api.require_admin
+@callback
+def ws_settings(hass, connection, msg) -> None:
+    """Werte aus dem Zahnrad-Menü; der Update-Listener lädt die Integration danach neu."""
+    if entry := _entry(hass, connection, msg, loaded=False):
+        hass.config_entries.async_update_entry(entry, options={**entry.options, **msg["settings"]})
         connection.send_result(msg["id"])
 
 

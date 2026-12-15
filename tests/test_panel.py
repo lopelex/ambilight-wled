@@ -10,12 +10,13 @@ from unittest.mock import patch
 import pytest
 import requests
 from homeassistant.components.frontend import DATA_PANELS
+from homeassistant.helpers import entity_registry as er
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.setup import async_setup_component
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.ambilight_wled import core, panel
-from custom_components.ambilight_wled.const import OPTIONS
+from custom_components.ambilight_wled.const import FORM_OPTIONS, FORM_RANGES, OPTIONS
 
 U_SHAPE = [  # erste LED oben links, links runter, unten, rechts hoch
     {"leds": 10, "start": 9.0, "end": 0.0},
@@ -211,6 +212,10 @@ async def entry(hass, enable_custom_integrations):
         yield entry
 
 
+def switch_id(hass, entry):
+    return er.async_get(hass).async_get_entity_id("switch", "ambilight_wled", f"{entry.entry_id}_sync")
+
+
 async def call(client, command, **data):
     await client.send_json_auto_id({"type": f"ambilight_wled/{command}", **data})
     return await client.receive_json()
@@ -221,6 +226,11 @@ async def test_layout_and_save(hass, entry, hass_ws_client):
     entry_id = entry.entry_id
     assert (await call(client, "entries"))["result"] == [{"entry_id": entry_id, "title": "Ambilight WLED (wled)"}]
     layout = (await call(client, "layout", entry_id=entry_id))["result"]
+    assert {k: layout.pop(k) for k in ("switch", "settings", "ranges")} == {
+        "switch": switch_id(hass, entry),
+        "settings": {**FORM_OPTIONS, "brightness": 70},
+        "ranges": {k: [low, high, kind is float] for k, (kind, low, high) in FORM_RANGES.items()},
+    }
     assert layout == {"count": 35, "saved": False, "sections": [{"leds": 5, "start": 25, "end": 9}]}
 
     assert (await call(client, "save", entry_id=entry_id, sections=U_SHAPE))["success"]
@@ -229,13 +239,57 @@ async def test_layout_and_save(hass, entry, hass_ws_client):
     assert entry.runtime_data.opts["sections"] == U_SHAPE  # neu geladen
     assert "ambilight-wled" in hass.data[DATA_PANELS]
     layout = (await call(client, "layout", entry_id=entry_id))["result"]
-    assert layout == {"count": 35, "saved": True, "sections": U_SHAPE}
+    assert layout["saved"] and layout["sections"] == U_SHAPE
 
     # Das Zahnrad ändert die Zuordnung nicht.
     form = await hass.config_entries.options.async_init(entry_id)
     await hass.config_entries.options.async_configure(form["flow_id"], form["data_schema"]({"gamma": 2.0}))
     await hass.async_block_till_done()
     assert entry.options["sections"] == U_SHAPE and entry.options["gamma"] == 2.0
+
+
+async def test_settings_from_panel(hass, entry, hass_ws_client):
+    client = await hass_ws_client(hass)
+    settings = {**FORM_OPTIONS, "brightness": 120, "gamma": 1.4, "tv_requests": 3}
+    assert (await call(client, "settings", entry_id=entry.entry_id, settings=settings))["success"]
+    await hass.async_block_till_done()
+    assert entry.options == {"leds_top": 5, "reverse": True, **settings}  # Zuordnung bleibt
+    assert entry.runtime_data.opts["tv_requests"] == 3  # neu geladen
+
+
+@pytest.mark.parametrize("bad", [
+    {"brightness": 0}, {"tv_requests": 5}, {"tv_fps": 2.5}, {"led_fps": True}, {"gamma": "1"},
+    {"gamma": 4.0}, {"smoothing_ms": None},
+])
+async def test_settings_reject_invalid(hass, entry, hass_ws_client, bad):
+    client = await hass_ws_client(hass)
+    answer = await call(client, "settings", entry_id=entry.entry_id, settings={**FORM_OPTIONS, **bad})
+    assert answer["error"]["code"] == "invalid_format"
+    assert entry.options["brightness"] == 70
+
+
+async def test_panel_switch_uses_the_entity(hass, entry):
+    """Die Seite schaltet über die Entität, damit ihr Zustand einen Neustart übersteht."""
+    sync = entry.runtime_data
+    with patch.object(core.Sync, "stop") as stop:
+        await hass.services.async_call(
+            "switch", "turn_off", {"entity_id": switch_id(hass, entry)}, blocking=True)
+    stop.assert_called_once()
+    assert sync is entry.runtime_data
+
+
+async def test_disabled_switch_is_not_offered(hass, enable_custom_integrations, hass_ws_client):
+    entry = MockConfigEntry(
+        domain="ambilight_wled", unique_id="aa", data={"tv_ip": "tv", "wled_ip": "wled", "user": "u", "key": "k"})
+    entry.add_to_hass(hass)
+    er.async_get(hass).async_get_or_create(
+        "switch", "ambilight_wled", f"{entry.entry_id}_sync", config_entry=entry,
+        disabled_by=er.RegistryEntryDisabler.USER)
+    with patch.object(core.Sync, "start"), patch.object(panel, "wled_info", return_value={"count": 35}):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        client = await hass_ws_client(hass)
+        assert (await call(client, "layout", entry_id=entry.entry_id))["result"]["switch"] is None
 
 
 async def test_layout_with_wled_offline(hass, entry, hass_ws_client):
@@ -286,10 +340,13 @@ async def test_two_entries_start_together(hass, enable_custom_integrations):
 async def test_colors_and_identify(hass, entry, hass_ws_client):
     client = await hass_ws_client(hass)
     sync = entry.runtime_data
-    assert (await call(client, "colors", entry_id=entry.entry_id))["result"] == {"running": False, "zones": []}
+    assert (await call(client, "colors", entry_id=entry.entry_id))["result"] == {
+        "running": False, "zones": [], "tv_online": False, "fps": 0.0}
+    sync.tv_online, sync.fps = True, 28.5
     with patch.object(core.Sync, "colors", ZONES), patch.object(core.Sync, "running", True):
         answer = await call(client, "colors", entry_id=entry.entry_id)
-    assert answer["result"] == {"running": True, "zones": json.loads(json.dumps(ZONES))}
+    assert answer["result"] == {
+        "running": True, "zones": json.loads(json.dumps(ZONES)), "tv_online": True, "fps": 28.5}
     with patch.object(sync, "identify") as identify:
         assert (await call(client, "identify", entry_id=entry.entry_id, led=3, count=35))["success"]
     identify.assert_called_once_with(3, 35)
@@ -301,6 +358,7 @@ async def test_commands_need_admin(hass, entry, hass_ws_client, hass_read_only_a
     for command, data in (("entries", {}), ("layout", {"entry_id": entry.entry_id}),
                           ("colors", {"entry_id": entry.entry_id}),
                           ("save", {"entry_id": entry.entry_id, "sections": U_SHAPE}),
+                          ("settings", {"entry_id": entry.entry_id, "settings": FORM_OPTIONS}),
                           ("identify", {"entry_id": entry.entry_id, "led": 0, "count": 1})):
         assert (await call(client, command, **data))["error"]["code"] == "unauthorized"
 

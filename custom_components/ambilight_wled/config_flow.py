@@ -10,7 +10,7 @@ import voluptuous as vol
 from homeassistant.config_entries import ConfigFlow, OptionsFlow
 from homeassistant.core import callback
 
-from .const import CONF_KEY, CONF_TV, CONF_USER, CONF_WLED, DOMAIN, FORM_OPTIONS
+from .const import CONF_KEY, CONF_TV, CONF_USER, CONF_WLED, DOMAIN, FORM_OPTIONS, FORM_RANGES
 from .core import PairError, check_tv, pair_grant, pair_request, wled_info
 
 _LOGGER = logging.getLogger(__name__)
@@ -107,14 +107,7 @@ class AmbilightOptionsFlow(OptionsFlow):
         if user_input is not None:
             return self.async_create_entry(data={**self.config_entry.options, **user_input})
         o = {**FORM_OPTIONS, **self.config_entry.options}
-        kinds = {
-            "brightness": vol.All(vol.Coerce(int), vol.Range(1, 200)),
-            "saturation": vol.All(vol.Coerce(int), vol.Range(0, 200)),
-            "gamma": vol.All(vol.Coerce(float), vol.Range(0.5, 3.0)),
-            "smoothing_ms": vol.All(vol.Coerce(int), vol.Range(0, 2000)),
-            "tv_fps": vol.All(vol.Coerce(int), vol.Range(1, 60)),
-            "tv_requests": vol.All(vol.Coerce(int), vol.Range(1, 4)),
-            "led_fps": vol.All(vol.Coerce(int), vol.Range(10, 100)),
-        }
-        return self.async_show_form(step_id="init", data_schema=vol.Schema(
-            {vol.Required(k, default=o[k]): kind for k, kind in kinds.items()}))
+        return self.async_show_form(step_id="init", data_schema=vol.Schema({
+            vol.Required(k, default=o[k]): vol.All(vol.Coerce(kind), vol.Range(low, high))
+            for k, (kind, low, high) in FORM_RANGES.items()
+        }))

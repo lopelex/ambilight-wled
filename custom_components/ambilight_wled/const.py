@@ -13,4 +13,10 @@ LEGACY_OPTIONS = {
     "leds_left": 0, "leds_top": 0, "leds_right": 0, "leds_bottom": 0,
     "reverse": False, "offset": 0,
 }
+# Erlaubte Werte der Einstellungen: (Typ, Minimum, Maximum). Gilt für Zahnrad und Seitenleiste.
+FORM_RANGES = {
+    "brightness": (int, 1, 200), "saturation": (int, 0, 200), "gamma": (float, 0.5, 3.0),
+    "smoothing_ms": (int, 0, 2000), "tv_fps": (int, 1, 60), "tv_requests": (int, 1, 4),
+    "led_fps": (int, 10, 100),
+}
 OPTIONS = {CONF_SECTIONS: [], **LEGACY_OPTIONS, **FORM_OPTIONS}
