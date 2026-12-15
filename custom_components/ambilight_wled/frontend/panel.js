@@ -104,6 +104,7 @@ const TEXT = {
     labels: { brightness: "Helligkeit (%)", saturation: "Sättigung (%)", gamma: "Gamma", smoothing_ms: "Glättung (ms)", tv_fps: "TV-Abfragen pro Sekunde", tv_requests: "Gleichzeitige TV-Abfragen", led_fps: "LED-Bilder pro Sekunde" },
     range: (a, b) => `${a} bis ${b}`,
     none: "Keine eingerichtete Integration gefunden.", unsaved: "Die Änderungen sind noch nicht übernommen. Trotzdem das Gerät wechseln?", lost: "Keine Verbindung zur Integration, versuche es weiter …", loading: "Lädt …", error: "Fehler", retry: "Neu laden", device: "Gerät", first: "Erste LED", view: "TV mit LED-Streifen",
+    codes: { not_found: "Eintrag nicht gefunden", not_loaded: "Die Integration ist nicht geladen" },
   },
   en: {
     intro: "Drag the handles along the screen edge until each section sits where you want it. Front view. Filled handle = start, hollow handle = end. Tap an LED to light it up white on the strip for 3 seconds.",
@@ -121,6 +122,7 @@ const TEXT = {
     labels: { brightness: "Brightness (%)", saturation: "Saturation (%)", gamma: "Gamma", smoothing_ms: "Smoothing (ms)", tv_fps: "TV requests per second", tv_requests: "Concurrent TV requests", led_fps: "LED frames per second" },
     range: (a, b) => `${a} to ${b}`,
     none: "No configured integration found.", unsaved: "The changes are not applied yet. Switch device anyway?", lost: "No connection to the integration, retrying …", loading: "Loading …", error: "Error", retry: "Reload", device: "Device", first: "First LED", view: "TV with LED strip",
+    codes: { not_found: "Entry not found", not_loaded: "The integration is not loaded" },
   },
 };
 
@@ -197,6 +199,12 @@ class AmbilightWledPanel extends (globalThis.HTMLElement ?? Object) {
 
   _call(type, data = {}) { return this._hass.callWS({ type: `ambilight_wled/${type}`, ...data }); }
 
+  /** Fehlertext in der Sprache der Oberfläche. Nur Fehler der Integration selbst (own) haben deutsche
+   *  Texte; Home Assistant nutzt dieselben Codes auch für andere Fälle, etwa einen fehlenden Dienst. */
+  _error(err, own = true) {
+    return `${this._t.error}: ${(own && this._t.codes[err && err.code]) || (err && err.message) || err}`;
+  }
+
   async _init() {
     this._t = TEXT[(this._hass.language || "en").startsWith("de") ? "de" : "en"];
     const t = this._t;
@@ -217,7 +225,7 @@ class AmbilightWledPanel extends (globalThis.HTMLElement ?? Object) {
 
   _fail(err, retry) {
     this._main.replaceChildren(
-      html("p", { className: "error", textContent: `${this._t.error}: ${err.message || err}` }),
+      html("p", { className: "error", textContent: this._error(err) }),
       html("button", { textContent: this._t.retry, onclick: retry }));
   }
 
@@ -271,7 +279,7 @@ class AmbilightWledPanel extends (globalThis.HTMLElement ?? Object) {
     try {
       await this._hass.callService("switch", on ? "turn_on" : "turn_off", { entity_id: this._switch });
       if (entry === this._entry) this._running = on;
-    } catch (err) { if (entry === this._entry) this._switchError = `${this._t.error}: ${err.message || err}`; }
+    } catch (err) { if (entry === this._entry) this._switchError = this._error(err, false); }
     this._switching = false; this._showSync();
   }
 
@@ -334,7 +342,7 @@ class AmbilightWledPanel extends (globalThis.HTMLElement ?? Object) {
     try {
       await this._call("settings", { entry_id: entry, settings });
       if (entry === this._entry) { this._settings = settings; this._settingsMessage = this._t.saved; }
-    } catch (err) { this._settingsMessage = `${this._t.error}: ${err.message || err}`; }
+    } catch (err) { this._settingsMessage = this._error(err); }
     this._storing = false; this._settingsChanged();
   }
 
@@ -361,7 +369,7 @@ class AmbilightWledPanel extends (globalThis.HTMLElement ?? Object) {
     try {
       await this._call("save", { entry_id: entry, sections });
       if (entry === this._entry) { this._saved = JSON.stringify(sections); this._message = this._t.saved; }
-    } catch (err) { this._message = `${this._t.error}: ${err.message || err}`; }
+    } catch (err) { this._message = this._error(err); }
     this._saving = false; this._update();
   }
 
@@ -513,7 +521,7 @@ class AmbilightWledPanel extends (globalThis.HTMLElement ?? Object) {
       clearTimeout(this._markTimer);
       this._mark = led; this._paint();
       this._markTimer = setTimeout(() => { this._mark = null; this._paint(); }, 3000);
-    } catch (err) { this._message = `${this._t.error}: ${err.message || err}`; this._update(); }
+    } catch (err) { this._message = this._error(err); this._update(); }
   }
 
   /** Die Integration schickt Farben und Zustand, sobald sich etwas ändert; die Seite fragt nicht nach. */

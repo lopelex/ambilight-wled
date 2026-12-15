@@ -214,18 +214,39 @@ def test_quiet_tv_speeds_up_again(monkeypatch):
 
 
 def test_throttled_tv_is_polled_less_often():
-    """Nach einem 503 nur noch etwa die halbe Abfragerate."""
-    sync = core.Sync("tv", "127.0.0.1", "u", "k", {**OPTIONS, "tv_requests": 1, "tv_fps": 40})
-    stop, count = threading.Event(), []
+    """Nach einem 503 doppelter Abstand bis zur nächsten Abfrage, ohne Ausfall-Wartezeit."""
+    sync = core.Sync("tv", "127.0.0.1", "u", "k", {**OPTIONS, "tv_requests": 1, "tv_fps": 1})
+    stop, waits, left = threading.Event(), [], [response(GOOD), response({}, 503), response(GOOD)]
 
     def get(*_args, **_kwargs):
-        count.append(None)
-        return response({}, 503) if len(count) == 1 else response(GOOD)
+        if not left:
+            stop.set()
+            raise requests.ConnectionError()
+        return left.pop(0)
 
-    with patch.object(requests.Session, "get", side_effect=get):
-        threading.Timer(1.0, stop.set).start()
+    # Die Zeit läuft kaum weiter, darum wächst die Wartezeit um den Abstand je Abfrage.
+    with patch.object(requests.Session, "get", side_effect=get), patch.object(
+        stop, "wait", side_effect=lambda t=None: waits.append(t)
+    ):
         sync._read(stop)
-    assert 15 <= len(count) <= 25
+    waits = [w for w in waits if w and w > 0.5]
+    assert [round(b - a) for a, b in zip(waits, waits[1:])][:2] == [2, 2]
+    assert sync.tv_online
+
+
+def test_busy_tv_stays_online():
+    """Dauerhaft 503 ist kein Ausfall: der TV bleibt verbunden, nur langsamer."""
+    sync = make_sync()
+    read(sync, [response(GOOD)] + [response({}, 503)] * 10)
+    assert sync.tv_online
+
+
+def test_late_503_after_stop_keeps_full_rate():
+    sync = make_sync()
+    stop = threading.Event()
+    stop.set()
+    sync._slow_down(core._Reads(1), stop)
+    assert sync.throttle == 1
 
 
 def test_stop_resets_throttle():

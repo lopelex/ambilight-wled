@@ -159,6 +159,10 @@ def prepare(cfg):
 
 
 # ---------------------------------------------------------------- Betrieb
+class Busy(Exception):
+    """Der TV ist überlastet (HTTP 503): langsamer abfragen, aber nicht als Ausfall zählen."""
+
+
 class Sync:
     def __init__(self, cfg):
         self.cfg, self.enabled = cfg, True
@@ -204,6 +208,7 @@ class Sync:
                 r = s.get(url, timeout=(2, 2))
                 if r.status_code == 503:
                     self.slow_down()
+                    raise Busy
                 r.raise_for_status()
                 zones = zones_from_tv(r.json())
                 if not zones:
@@ -224,6 +229,8 @@ class Sync:
                         if not self.online:
                             log("TV verbunden, Synchronisation läuft.")
                             self.online = True
+            except Busy:
+                pass  # Der TV ist erreichbar; der langsamere Takt unten reicht.
             except (requests.RequestException, ValueError, KeyError, TypeError, AttributeError) as e:
                 with self.lock:
                     self.fails += 1

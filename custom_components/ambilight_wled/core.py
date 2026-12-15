@@ -197,6 +197,10 @@ def adjust(c: list[float], opts: dict) -> list[float]:
     ]
 
 
+class _Busy(Exception):
+    """Der TV ist überlastet (HTTP 503): langsamer abfragen, aber nicht als Ausfall zählen."""
+
+
 class _Reads:
     """Gemeinsamer Zustand der TV-Abfragen."""
 
@@ -351,7 +355,8 @@ class Sync:
                             "TV lehnt den Zugang ab (HTTP %s). Falls das so bleibt, die "
                             "Integration löschen und neu koppeln", r.status_code)
                 if r.status_code == 503:
-                    self._slow_down(reads)
+                    self._slow_down(reads, stop)
+                    raise _Busy
                 r.raise_for_status()
                 zones = zones_from_tv(r.json())
                 if len(zones) < 2:
@@ -368,6 +373,8 @@ class Sync:
                             self._lit = now
                         self._zones, self._stamp, self.tv_online = zones, now, True
                         reads.shown, reads.frames = ticket, reads.frames + 1
+            except _Busy:
+                pass  # Der TV ist erreichbar; der langsamere Takt unten reicht.
             except (
                 requests.RequestException, ValueError, KeyError, TypeError, AttributeError
             ) as err:
@@ -391,9 +398,11 @@ class Sync:
             due = max(due + interval * self.throttle, now)
             stop.wait(max(0.001, due - now))
 
-    def _slow_down(self, reads: _Reads) -> None:
+    def _slow_down(self, reads: _Reads, stop: threading.Event) -> None:
         """TV überlastet (HTTP 503): seltener abfragen."""
         with reads.lock:
+            if stop.is_set():  # stop() hat die Drosselung schon zurückgesetzt
+                return
             now = time.monotonic()
             reads.calm = now
             # Mehrere Verbindungen bekommen oft gleichzeitig 503; das zählt nur einmal.

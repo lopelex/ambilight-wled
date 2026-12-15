@@ -58,7 +58,15 @@
   "entity": {
     "switch": {
       "sync": {
-        "name": "Synchronisation"
+        "name": "Synchronisation",
+        "state_attributes": {
+          "tv_online": {
+            "name": "TV verbunden"
+          },
+          "bilder_pro_sekunde": {
+            "name": "Bilder pro Sekunde"
+          }
+        }
       }
     }
   }

@@ -50,6 +50,7 @@ Unten hat der TV meist keine Zonen, dort wird zwischen rechts und links gemischt
 Oben auf der Seite lässt sich die Synchronisation ein- und ausschalten. Darunter zeigt sie, ob der TV
 verbunden ist und wie viele Bilder pro Sekunde ankommen. Helligkeit, Sättigung, Gamma, Glättung und Bildraten
 stehen unten auf der Seite und weiterhin unter dem Zahnrad der Integration.
+Seite, Einrichtung und Schalter erscheinen auf Deutsch oder Englisch, je nach Sprache in Home Assistant.
 
 Der TV baut für jede Abfrage eine neue verschlüsselte Verbindung auf und braucht dafür gut 50 ms.
 Eine einzelne Verbindung schafft so nur etwa 18 Bilder pro Sekunde. Darum laufen standardmäßig
