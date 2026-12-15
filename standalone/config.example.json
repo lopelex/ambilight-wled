@@ -8,7 +8,8 @@
       "reverse": false
     }
   ],
-  "tv_fps": 20,
+  "tv_fps": 30,
+  "tv_requests": 2,
   "led_fps": 40,
   "smoothing_ms": 150,
   "brightness": 1.0,

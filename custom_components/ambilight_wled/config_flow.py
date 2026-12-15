@@ -101,7 +101,7 @@ class AmbilightConfigFlow(ConfigFlow, domain=DOMAIN):
 
 
 class AmbilightOptionsFlow(OptionsFlow):
-    """Farben; die LED-Zuordnung steckt in der 2D-Ansicht."""
+    """Farben und Bildraten; die LED-Zuordnung steckt in der 2D-Ansicht."""
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None):
         if user_input is not None:
@@ -112,6 +112,9 @@ class AmbilightOptionsFlow(OptionsFlow):
             "saturation": vol.All(vol.Coerce(int), vol.Range(0, 200)),
             "gamma": vol.All(vol.Coerce(float), vol.Range(0.5, 3.0)),
             "smoothing_ms": vol.All(vol.Coerce(int), vol.Range(0, 2000)),
+            "tv_fps": vol.All(vol.Coerce(int), vol.Range(1, 60)),
+            "tv_requests": vol.All(vol.Coerce(int), vol.Range(1, 4)),
+            "led_fps": vol.All(vol.Coerce(int), vol.Range(10, 100)),
         }
         return self.async_show_form(step_id="init", data_schema=vol.Schema(
             {vol.Required(k, default=o[k]): kind for k, kind in kinds.items()}))

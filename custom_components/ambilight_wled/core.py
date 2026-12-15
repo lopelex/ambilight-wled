@@ -24,7 +24,7 @@ SHARED_KEY = base64.b64decode(
 # Bildrand im Uhrzeigersinn ab unten links: (Startpunkt, Länge) bei 16:9.
 SIDES = {"left": (0, 9), "top": (9, 16), "right": (25, 9), "bottom": (34, 16)}
 PERIMETER = 50
-TV_FPS, LED_FPS, BLACK_TIMEOUT = 20, 40, 60
+BLACK_TIMEOUT = 60
 IDENTIFY_SECONDS = 3
 
 
@@ -191,8 +191,20 @@ def adjust(c: list[float], opts: dict) -> list[float]:
     ]
 
 
+class _Reads:
+    """Gemeinsamer Zustand der TV-Abfragen."""
+
+    def __init__(self, connections: int) -> None:
+        self.lock = threading.Lock()
+        self.sent = self.shown = self.fails = self.frames = 0
+        self.connections = connections
+        self.limit = 3 * connections  # so viele Fehler am Stück gelten als "TV weg"
+        self.denied = False
+        self.since = time.monotonic()
+
+
 class Sync:
-    """Zwei Threads: TV lesen und LEDs senden."""
+    """Threads: TV lesen (eine oder mehrere Verbindungen) und LEDs senden."""
 
     def __init__(self, tv: str, wled: str, user: str, key: str, opts: dict) -> None:
         self.tv, self.wled, self.user, self.key, self.opts = tv, wled, user, key, opts
@@ -221,13 +233,19 @@ class Sync:
         mark = self._mark
         return mark[0] if mark and time.monotonic() < mark[1] else None
 
+    @property
+    def _writing(self) -> bool:
+        """Läuft _write und wird nicht gerade beendet?"""
+        stop = self._stop
+        return stop is not None and not stop.is_set()
+
     def identify(self, led: int, count: int) -> None:
         """Lässt kurz nur eine LED leuchten, auch bei ausgeschalteter Synchronisation."""
         data = bytearray(3 * max(count, led + 1))
         data[3 * led:3 * led + 3] = b"\xff\xff\xff"
         with self._mark_lock:
             self._mark = (bytes(data), time.monotonic() + IDENTIFY_SECONDS)
-            if not self.running and not (self._marker and self._marker.is_alive()):
+            if not self._writing and not (self._marker and self._marker.is_alive()):
                 self._marker = threading.Thread(
                     target=self._send_mark, daemon=True, name="ambilight_wled_test")
                 self._marker.start()
@@ -238,7 +256,7 @@ class Sync:
             while True:
                 with self._mark_lock:
                     data = self._marked()
-                    if data is None or self.running:  # Läuft die Synchronisation, sendet _write.
+                    if data is None or self._writing:  # Läuft die Synchronisation, sendet _write.
                         self._marker = None
                         return
                 seq = self._send(sock, data, seq)
@@ -268,77 +286,141 @@ class Sync:
                 t.start()
 
     def stop(self) -> None:
-        self._mark = None
         with self._lock:
             if self._stop is None:
+                self._mark = None
                 return
-            self._stop.set()
+            with self._mark_lock:
+                # Ab hier sendet identify() selbst; ein älteres Testbild verwerfen.
+                self._stop.set()
+                self._mark = None
             for t in self._threads:
                 t.join(6)
             self._stop, self.tv_online, self.fps = None, False, 0.0
 
     def _read(self, stop: threading.Event) -> None:
+        """Fragt den TV über mehrere Verbindungen zeitversetzt ab.
+
+        Der TV schließt jede Verbindung nach der Antwort, darum kostet jede Abfrage einen neuen
+        TLS-Aufbau. Mehrere gleichzeitige Abfragen holen trotzdem mehr Bilder pro Sekunde.
+        """
+        n = max(1, int(self.opts["tv_requests"]))
+        interval = n / max(1, float(self.opts["tv_fps"]))
+        reads = _Reads(n)
+        workers = [
+            threading.Thread(
+                target=self._poll, args=(stop, reads, i * interval / n, interval),
+                daemon=True, name=f"ambilight_wled_tv{i}")
+            for i in range(1, n)
+        ]
+        for t in workers:
+            t.start()
+        self._poll(stop, reads, 0, interval)
+        # stop() wartet höchstens 6 s auf diesen Thread; danach veröffentlicht niemand mehr etwas.
+        end = time.monotonic() + 5
+        for t in workers:
+            t.join(max(0, end - time.monotonic()))
+
+    def _poll(self, stop: threading.Event, reads: _Reads, delay: float, interval: float) -> None:
         s = _session()
         s.auth = HTTPDigestAuth(self.user, self.key)
         url = f"https://{self.tv}:1926/6/ambilight/processed"
-        fails = frames = 0
-        denied = False
-        since = time.monotonic()
+        due = time.monotonic() + delay
+        stop.wait(delay)
         while not stop.is_set():
             t = time.monotonic()
+            with reads.lock:
+                reads.sent += 1
+                ticket = reads.sent
             try:
                 r = s.get(url, timeout=(2, 2))
-                if r.status_code in (401, 403) and not denied:
-                    denied = True
-                    _LOGGER.warning(
-                        "TV lehnt den Zugang ab (HTTP %s). Falls das so bleibt, die Integration "
-                        "löschen und neu koppeln", r.status_code)
+                if r.status_code in (401, 403):
+                    with reads.lock:
+                        warn, reads.denied = not reads.denied, True
+                    if warn:
+                        _LOGGER.warning(
+                            "TV lehnt den Zugang ab (HTTP %s). Falls das so bleibt, die "
+                            "Integration löschen und neu koppeln", r.status_code)
                 r.raise_for_status()
                 zones = zones_from_tv(r.json())
                 if len(zones) < 2:
                     raise ValueError("keine Ambilight-Zonen")
-                now = time.monotonic()
-                if not self.tv_online or any(max(c) > 3 for _, c in zones):
-                    self._lit = now
-                self._zones, self._stamp, self.tv_online = zones, now, True
-                fails, frames, denied = 0, frames + 1, False
+                with reads.lock:
+                    if stop.is_set():  # stop() hat schon aufgeräumt
+                        return
+                    reads.fails, reads.denied = 0, False
+                    # Eine ältere Abfrage, die erst jetzt ankommt, würde das Bild zurückspringen lassen.
+                    if ticket > reads.shown:
+                        now = time.monotonic()
+                        if not self.tv_online or any(max(c) > 3 for _, c in zones):
+                            self._lit = now
+                        self._zones, self._stamp, self.tv_online = zones, now, True
+                        reads.shown, reads.frames = ticket, reads.frames + 1
             except (
                 requests.RequestException, ValueError, KeyError, TypeError, AttributeError
             ) as err:
-                fails += 1
-                if fails == 3:
-                    _LOGGER.info("TV liefert keine Farben, versuche es weiter: %s", err)
-                    self.tv_online = False
-                stop.wait(5 if fails >= 3 else 0.1)
-            if t - since >= 10:
-                self.fps, frames, since = round(frames / (t - since), 1), 0, t
-            stop.wait(max(0.001, 1 / TV_FPS - (time.monotonic() - t)))
+                with reads.lock:
+                    if stop.is_set():
+                        return
+                    reads.fails += 1
+                    fails = reads.fails
+                    if fails == reads.limit:
+                        _LOGGER.info("TV liefert keine Farben, versuche es weiter: %s", err)
+                        self.tv_online = False
+                # TV weg: jede Verbindung wartet n * 5 s, zusammen also etwa ein Versuch alle 5 s.
+                stop.wait(5 * reads.connections if fails >= reads.limit else 0.1)
+            with reads.lock:
+                if not stop.is_set() and t - reads.since >= 10:
+                    self.fps = round(reads.frames / (t - reads.since), 1)
+                    reads.frames, reads.since = 0, t
+            # Fester Takt je Verbindung, damit die Verbindungen gegeneinander versetzt bleiben.
+            # Ist eine Abfrage länger gelaufen, geht die nächste sofort los.
+            now = time.monotonic()
+            due = max(due + interval, now)
+            stop.wait(max(0.001, due - now))
 
-    def _positions(self, stop: threading.Event) -> list[float | None]:
+    def _layout(self, stop: threading.Event, out: dict) -> None:
+        """Legt out["pos"] fest, die Randposition jeder LED (None = dunkel).
+
+        Läuft neben _write, damit eine langsame WLED-Abfrage weder Testbilder noch die
+        Synchronisation aufhält.
+        """
         if self.opts["sections"]:
-            return expand(self.opts["sections"])
+            pos = expand(self.opts["sections"])
+            out["pos"] = pos
+            # LEDs ohne Zuordnung schwarz mitsenden, sonst behalten sie ihre letzte Farbe.
+            count = self._wled_count(stop)
+            out["pos"] = pos + [None] * (count - len(pos))
+            return
         total = int(self.opts["leds_total"])
-        if total or any(self.opts[f"leds_{s}"] for s in SIDES):
-            return led_positions(self.opts, total)
+        if not total and not any(self.opts[f"leds_{s}"] for s in SIDES):
+            total = self._wled_count(stop)
+        out["pos"] = led_positions(self.opts, total)
+
+    def _wled_count(self, stop: threading.Event) -> int:
         while not stop.is_set():
             try:
-                return led_positions(self.opts, wled_info(self.wled)["count"])
-            except (requests.RequestException, ValueError, KeyError):
+                return int(wled_info(self.wled)["count"])
+            except (requests.RequestException, ValueError, KeyError, TypeError):
                 stop.wait(10)
-        return []
+        return 0
 
     def _write(self, stop: threading.Event) -> None:
-        pos = self._positions(stop)
+        layout: dict = {}
+        threading.Thread(
+            target=self._layout, args=(stop, layout), daemon=True, name="ambilight_wled_layout"
+        ).start()
         seq, cur, last = 0, None, time.monotonic()
         tau = self.opts["smoothing_ms"] / 1000
+        step = 1 / max(1, float(self.opts["led_fps"]))
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
             while not stop.is_set():
                 now = time.monotonic()
-                zones = self._zones
+                zones, pos = self._zones, layout.get("pos")
                 # Ohne frische Farben senden wir nichts; WLED kehrt dann zum normalen Licht zurück.
                 if mark := self._marked():
                     seq, cur = self._send(sock, mark, seq), None
-                elif zones and now - self._stamp < 1.5 and now - self._lit < BLACK_TIMEOUT:
+                elif pos is not None and zones and now - self._stamp < 1.5 and now - self._lit < BLACK_TIMEOUT:
                     goal = [
                         [0, 0, 0] if p is None else adjust(sample(zones, p), self.opts) for p in pos
                     ]
@@ -350,4 +432,4 @@ class Sync:
                 else:
                     cur = None
                 last = now
-                stop.wait(max(0.001, 1 / LED_FPS - (time.monotonic() - now)))
+                stop.wait(max(0.001, step - (time.monotonic() - now)))

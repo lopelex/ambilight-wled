@@ -47,7 +47,12 @@ Abschnitte können auch *dunkel* bleiben, etwa für LEDs hinter dem Standfuß. S
 läuft der ganze Streifen von links über oben nach rechts. Einstellungen aus Version 0.1 gelten weiter.
 Unten hat der TV meist keine Zonen, dort wird zwischen rechts und links gemischt.
 
-Helligkeit, Sättigung, Gamma und Glättung stehen unter dem Zahnrad der Integration.
+Helligkeit, Sättigung, Gamma, Glättung und Bildraten stehen unter dem Zahnrad der Integration.
+
+Der TV baut für jede Abfrage eine neue verschlüsselte Verbindung auf und braucht dafür gut 50 ms.
+Eine einzelne Verbindung schafft so nur etwa 18 Bilder pro Sekunde. Darum laufen standardmäßig
+2 Abfragen zeitversetzt (*Gleichzeitige TV-Abfragen*), das ergibt rund 30 Bilder pro Sekunde
+(*TV-Abfragen pro Sekunde*, Standard 30). Wird der TV dabei träge, 1 Abfrage und 20 pro Sekunde einstellen.
 An der WLED-Konfiguration wird nichts geändert.
 
 ## Ohne Home Assistant
@@ -62,6 +67,7 @@ An der WLED-Konfiguration wird nichts geändert.
     python3 ambilight_wled.py run
 
 `credentials.json` enthält den TV-Zugang und wird wie `config.json` nicht eingecheckt.
+`tv_fps`, `tv_requests` und `led_fps` entsprechen den Bildraten der Integration.
 `control_port` öffnet einen Schalter ohne Passwort, daher nur im Heimnetz verwenden (0 = aus).
 
 ## Tests

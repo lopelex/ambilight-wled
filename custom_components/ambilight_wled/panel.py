@@ -1,6 +1,7 @@
 """2D-Ansicht in der Seitenleiste: Seite ausliefern und ihre WebSocket-Befehle."""
 from __future__ import annotations
 
+import asyncio
 from hashlib import sha256
 from pathlib import Path
 from typing import Any
@@ -20,12 +21,13 @@ URL = "ambilight-wled"
 SCRIPT = Path(__file__).parent / "frontend" / "panel.js"
 SCRIPT_URL = "/ambilight_wled_static/panel.js"
 MAX_LEDS = 4096
+PANEL_LOCK = "ambilight_wled_panel_lock"
 
 
 def _check_section(s: dict[str, Any]) -> dict[str, Any]:
     if (s["start"] is None) != (s["end"] is None):
         raise vol.Invalid("start und end gehören zusammen")
-    if s["start"] is not None and abs(s["end"] - s["start"]) > PERIMETER:
+    if s["start"] is not None and abs(s["end"] - s["start"]) > PERIMETER + 1e-6:  # Rundung beim Ziehen
         raise vol.Invalid("Abschnitt ist länger als der Bildrand")
     return s
 
@@ -58,8 +60,13 @@ async def async_serve_script(hass: HomeAssistant) -> None:
 
 
 async def async_add_panel(hass: HomeAssistant) -> None:
-    if URL in hass.data.get(frontend.DATA_PANELS, {}):
-        return
+    # Mehrere Einträge können gleichzeitig eingerichtet werden, aber nur einer darf die Seite anlegen.
+    async with hass.data.setdefault(PANEL_LOCK, asyncio.Lock()):
+        if URL not in hass.data.get(frontend.DATA_PANELS, {}):
+            await _register_panel(hass)
+
+
+async def _register_panel(hass: HomeAssistant) -> None:
     # Der Hash sorgt dafür, dass Browser nach einem Update die neue Datei laden.
     script = await hass.async_add_executor_job(SCRIPT.read_bytes)
     await panel_custom.async_register_panel(

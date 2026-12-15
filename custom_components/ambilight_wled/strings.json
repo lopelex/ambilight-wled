@@ -41,13 +41,16 @@
   "options": {
     "step": {
       "init": {
-        "title": "Colours",
-        "description": "Assign the LEDs to the screen in the sidebar under “Ambilight WLED”.",
+        "title": "Colours and frame rate",
+        "description": "Assign the LEDs to the screen in the sidebar under “Ambilight WLED”.\n\nThe TV needs a little over 50 ms per request, so one connection manages about 18 per second. With 2 concurrent requests around 30 are possible.",
         "data": {
           "brightness": "Brightness (%)",
           "saturation": "Saturation (%)",
           "gamma": "Gamma",
-          "smoothing_ms": "Smoothing (ms)"
+          "smoothing_ms": "Smoothing (ms)",
+          "tv_fps": "TV requests per second",
+          "tv_requests": "Concurrent TV requests",
+          "led_fps": "LED frames per second"
         }
       }
     }

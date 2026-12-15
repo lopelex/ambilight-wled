@@ -41,13 +41,16 @@
   "options": {
     "step": {
       "init": {
-        "title": "Farben",
-        "description": "Die Zuordnung der LEDs zum Bild stellst du in der Seitenleiste unter „Ambilight WLED“ ein.",
+        "title": "Farben und Bildrate",
+        "description": "Die Zuordnung der LEDs zum Bild stellst du in der Seitenleiste unter „Ambilight WLED“ ein.\n\nDer TV braucht für jede Abfrage gut 50 ms, eine einzelne Verbindung schafft also etwa 18 pro Sekunde. Mit 2 gleichzeitigen Abfragen sind rund 30 möglich.",
         "data": {
           "brightness": "Helligkeit (%)",
           "saturation": "Sättigung (%)",
           "gamma": "Gamma",
-          "smoothing_ms": "Glättung (ms)"
+          "smoothing_ms": "Glättung (ms)",
+          "tv_fps": "TV-Abfragen pro Sekunde",
+          "tv_requests": "Gleichzeitige TV-Abfragen",
+          "led_fps": "LED-Bilder pro Sekunde"
         }
       }
     }

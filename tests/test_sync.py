@@ -23,7 +23,7 @@ def response(body, status=200):
 
 
 def make_sync():
-    return core.Sync("tv", "127.0.0.1", "u", "k", {**OPTIONS, "leds_top": 5})
+    return core.Sync("tv", "127.0.0.1", "u", "k", {**OPTIONS, "leds_top": 5, "tv_requests": 1})
 
 
 def read(sync, answers):
@@ -31,9 +31,10 @@ def read(sync, answers):
     stop, left = threading.Event(), list(answers)
 
     def get(*_args, **_kwargs):
-        answer = left.pop(0)
-        if not left:
+        if not left:  # alle Antworten verarbeitet
             stop.set()
+            raise requests.ConnectionError()
+        answer = left.pop(0)
         if isinstance(answer, Exception):
             raise answer
         return answer
@@ -60,12 +61,114 @@ def test_standalone_survives_bad_answer(body, tmp_path, monkeypatch):
     creds.write_text('{"user": "u", "key": "k"}')
     monkeypatch.setattr(app, "CREDS", creds)
     monkeypatch.setattr(app.time, "sleep", lambda _s: None)
-    sync = app.Sync({**app.DEFAULTS, "tv_ip": "tv"})
+    sync = app.Sync({**app.DEFAULTS, "tv_ip": "tv", "tv_requests": 1})
     # SystemExit beendet die sonst endlose Schleife.
     with patch.object(requests.Session, "get", side_effect=[response(body), response(GOOD), SystemExit]):
         with pytest.raises(SystemExit):
             sync.read_tv()
     assert len(sync.zones) == 4
+
+
+def test_late_answer_does_not_replace_newer_frame():
+    """Bei mehreren Verbindungen kann eine ältere Abfrage später ankommen; sie wird verworfen."""
+    sync = core.Sync("tv", "127.0.0.1", "u", "k", {**OPTIONS, "tv_requests": 2, "tv_fps": 10})
+    old = {"layer1": {"left": {str(i): {"r": 1, "g": 0, "b": 0} for i in range(4)}}}
+    new = {"layer1": {"left": {str(i): {"r": 0, "g": 0, "b": 9} for i in range(4)}}}
+    stop, first_sent, second_done = threading.Event(), threading.Event(), threading.Event()
+    calls = []
+
+    def get(*_args, **_kwargs):
+        with lock:
+            calls.append(None)
+            n = len(calls)
+        if n == 1:  # erste Abfrage hängt, bis die zweite fertig ist
+            first_sent.set()
+            second_done.wait(5)
+            stop.set()
+            return response(old)
+        first_sent.wait(5)
+        if n == 2:
+            return response(new)
+        second_done.set()
+        stop.wait(5)
+        raise requests.ConnectionError()
+
+    lock = threading.Lock()
+    with patch.object(requests.Session, "get", side_effect=get):
+        sync._read(stop)
+    assert sync._zones[0][1] == (0, 0, 9)
+
+
+def test_requests_are_staggered():
+    """Jede Verbindung fragt im eigenen, versetzten Takt; zusammen etwa tv_fps."""
+    sync = core.Sync("tv", "127.0.0.1", "u", "k", {**OPTIONS, "tv_requests": 2, "tv_fps": 50})
+    stop, times, lock = threading.Event(), [], threading.Lock()
+
+    def get(*_args, **_kwargs):
+        with lock:
+            times.append(core.time.monotonic())
+        return response(GOOD)
+
+    with patch.object(requests.Session, "get", side_effect=get):
+        threading.Timer(1.0, stop.set).start()
+        sync._read(stop)
+    assert 40 <= len(times) <= 55
+    gaps = sorted(b - a for a, b in zip(sorted(times), sorted(times)[1:]))
+    assert gaps[len(gaps) // 2] > 0.01  # nicht beide gleichzeitig
+
+
+def test_slow_tv_is_polled_again_at_once():
+    """Braucht der TV länger als der Takt, geht die nächste Abfrage sofort los."""
+    sync = core.Sync("tv", "127.0.0.1", "u", "k", {**OPTIONS, "tv_requests": 1, "tv_fps": 20})
+    stop, count = threading.Event(), []
+
+    def get(*_args, **_kwargs):
+        core.time.sleep(0.055)  # etwas länger als 50 ms
+        count.append(None)
+        return response(GOOD)
+
+    with patch.object(requests.Session, "get", side_effect=get):
+        threading.Timer(1.0, stop.set).start()
+        sync._read(stop)
+    assert len(count) >= 15  # nicht auf jeden zweiten Takt (10/s) zurückfallen
+
+
+def test_answer_after_stop_is_not_published():
+    """Kommt eine Antwort erst nach stop() an, bleibt der TV als getrennt markiert."""
+    sync = make_sync()
+    stop, inside = threading.Event(), threading.Event()
+
+    def get(*_args, **_kwargs):
+        inside.set()
+        stop.wait(5)
+        return response(GOOD)
+
+    with patch.object(requests.Session, "get", side_effect=get):
+        t = threading.Thread(target=sync._read, args=(stop,))
+        t.start()
+        assert inside.wait(5)
+        stop.set()
+        t.join(5)
+    assert not sync.tv_online and sync._zones is None
+
+
+def test_offline_tv_is_probed_rarely():
+    """TV weg: mit 4 Verbindungen trotzdem nur etwa ein Versuch je 5 s."""
+    sync = core.Sync("tv", "127.0.0.1", "u", "k", {**OPTIONS, "tv_requests": 4, "tv_fps": 1000})
+    stop, waits, lock = threading.Event(), [], threading.Lock()
+    real_wait = stop.wait
+
+    def wait(t=None):
+        with lock:
+            waits.append(t)
+        return real_wait(0.001 if t and t >= 1 else t)
+
+    with patch.object(requests.Session, "get", side_effect=requests.ConnectionError()), patch.object(
+        stop, "wait", wait
+    ):
+        threading.Timer(0.3, stop.set).start()
+        sync._read(stop)
+    assert 20 in waits and 5 not in waits
 
 
 def warnings(caplog):
@@ -124,6 +227,8 @@ def test_start_during_stop_is_not_lost():
 ])
 def test_led_count(opts, expected, asks_wled):
     sync = core.Sync("tv", "wled", "u", "k", {**OPTIONS, **opts})
+    out = {}
     with patch.object(core, "wled_info", return_value={"count": 35}) as info:
-        assert len(sync._positions(threading.Event())) == expected
+        sync._layout(threading.Event(), out)
+    assert len(out["pos"]) == expected
     assert info.called == asks_wled

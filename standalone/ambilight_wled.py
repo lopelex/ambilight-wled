@@ -24,7 +24,7 @@ SHARED_KEY = base64.b64decode(
 
 DEFAULTS = {
     "layout": [{"side": "all", "leds": 0}],
-    "tv_fps": 20, "led_fps": 40, "smoothing_ms": 80,
+    "tv_fps": 30, "tv_requests": 2, "led_fps": 40, "smoothing_ms": 80,
     "brightness": 1.0, "saturation": 1.0, "gamma": 1.0,
     "black_timeout_s": 60, "control_port": 0,
 }
@@ -166,39 +166,70 @@ class Sync:
         self.frames = self.fps = 0
 
     def read_tv(self):
+        """Mehrere Verbindungen zeitversetzt: Der TV baut für jede Abfrage TLS neu auf (~50 ms)."""
+        n = max(1, int(self.cfg["tv_requests"]))
+        interval = n / max(1, self.cfg["tv_fps"])
+        self.lock, self.sent, self.shown, self.fails, self.online = threading.Lock(), 0, 0, 0, None
+        self.t_log = self.t0 = time.monotonic()
+        for i in range(1, n):
+            threading.Thread(target=self.poll, args=(i * interval / n, interval, n), daemon=True).start()
+        self.poll(0, interval, n)
+
+    def poll(self, delay, interval, n):
         cred = json.loads(CREDS.read_text())
         url = f"https://{self.cfg['tv_ip']}:1926/6/ambilight/processed"
         s = requests.Session()
         s.verify, s.auth = False, HTTPDigestAuth(cred["user"], cred["key"])
-        online, fails, t_log = None, 0, time.monotonic()
+
+        def next_slot():  # nächster eigener Takt, damit die Verbindungen versetzt bleiben
+            k = -((self.t0 + delay - time.monotonic()) // interval)
+            return self.t0 + delay + max(0, k) * interval
+
+        due = next_slot()
+        time.sleep(max(0, due - time.monotonic()))
         while True:
             if not self.enabled:
                 time.sleep(.3)
+                if self.enabled:
+                    due = next_slot()
+                    time.sleep(max(0, due - time.monotonic()))
                 continue
             t = time.monotonic()
+            with self.lock:
+                self.sent += 1
+                ticket = self.sent
             try:
                 r = s.get(url, timeout=(2, 2))
                 r.raise_for_status()
                 zones = zones_from_tv(r.json())
                 if not zones:
                     raise ValueError("keine Ambilight-Zonen")
-                now = time.monotonic()
-                if any(max(c) > 3 for _, c in zones) or not online:
-                    self.lit = now
-                self.zones, self.stamp, fails = zones, now, 0
-                self.frames += 1
-                if not online:
-                    log("TV verbunden, Synchronisation läuft.")
-                    online = True
+                with self.lock:
+                    self.fails = 0
+                    if ticket > self.shown:  # ältere, verspätete Antworten verwerfen
+                        now = time.monotonic()
+                        if any(max(c) > 3 for _, c in zones) or not self.online:
+                            self.lit = now
+                        self.zones, self.stamp, self.shown = zones, now, ticket
+                        self.frames += 1
+                        if not self.online:
+                            log("TV verbunden, Synchronisation läuft.")
+                            self.online = True
             except (requests.RequestException, ValueError, KeyError, TypeError, AttributeError) as e:
-                fails += 1
-                if fails == 3 and online is not False:
-                    log(f"TV liefert keine Farben ({type(e).__name__}: {e}). Versuche es weiter.")
-                    online = False
-                time.sleep(5 if fails >= 3 else .1)
-            if t - t_log >= 10:
-                self.fps, self.frames, t_log = self.frames / (t - t_log), 0, t
-            time.sleep(max(0, 1 / self.cfg["tv_fps"] - (time.monotonic() - t)))
+                with self.lock:
+                    self.fails += 1
+                    fails = self.fails
+                    if fails == 3 * n and self.online is not False:
+                        log(f"TV liefert keine Farben ({type(e).__name__}: {e}). Versuche es weiter.")
+                        self.online = False
+                # TV weg: jede Verbindung wartet n * 5 s, zusammen etwa ein Versuch alle 5 s.
+                time.sleep(5 * n if fails >= 3 * n else .1)
+            with self.lock:
+                if t - self.t_log >= 10:
+                    self.fps, self.frames, self.t_log = self.frames / (t - self.t_log), 0, t
+            now = time.monotonic()
+            due = max(due + interval, now)  # länger gelaufen: sofort weiter
+            time.sleep(max(0, due - now))
 
     def active(self):
         now = time.monotonic()

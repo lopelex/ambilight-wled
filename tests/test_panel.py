@@ -10,6 +10,8 @@ from unittest.mock import patch
 import pytest
 import requests
 from homeassistant.components.frontend import DATA_PANELS
+from homeassistant.config_entries import ConfigEntryState
+from homeassistant.setup import async_setup_component
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.ambilight_wled import core, panel
@@ -87,14 +89,63 @@ def make_sync(**opts):
     return core.Sync("tv", "wled", "u", "k", {**OPTIONS, **opts})
 
 
-def test_write_uses_sections_and_keeps_dark_leds_dark():
+def run_write(sync, sock, until, wled):
+    """Lässt _write laufen, bis until(gesendet) zutrifft."""
+    stop = core.threading.Event()
+    with patch.object(core.socket, "socket", return_value=sock), patch.object(
+        core, "wled_info", side_effect=wled
+    ):
+        t = core.threading.Thread(target=sync._write, args=(stop,))
+        t.start()
+        end = time.monotonic() + 5
+        while not until({p[10:] for p in sock.sent}) and time.monotonic() < end:
+            time.sleep(0.01)
+        stop.set()
+        t.join(5)
+
+
+@pytest.mark.parametrize(("wled", "dark"), [
+    ([{"count": 5}], 3),  # dunkler Abschnitt plus 2 LEDs ohne Zuordnung
+    ([{"count": 2}], 1),  # WLED meldet weniger: nichts abschneiden
+])
+def test_write_uses_sections_and_keeps_dark_leds_dark(wled, dark):
     sync = make_sync(sections=[{"leds": 2, "start": 0, "end": 1}, {"leds": 1, "start": None, "end": None}])
     sync._zones, sync._stamp = [(0.0, (9, 9, 9)), (25.0, (9, 9, 9))], time.monotonic()
     sync._lit = sync._stamp
-    stop, sock = core.threading.Event(), FakeSocket()
-    with patch.object(core.socket, "socket", return_value=sock), patch.object(stop, "wait", lambda _t: stop.set()):
-        sync._write(stop)
-    assert sock.sent[0][10:] == bytes([9] * 6 + [0] * 3)
+    sock, frame = FakeSocket(), bytes([9] * 6 + [0] * 3 * dark)
+    run_write(sync, sock, lambda sent: frame in sent, wled)
+    assert frame in {p[10:] for p in sock.sent}
+
+
+def test_write_does_not_wait_for_wled():
+    """WLED antwortet nicht: zugeordnete LEDs leuchten trotzdem, die Anzahl wird später geholt."""
+    sync = make_sync(sections=[{"leds": 2, "start": 0, "end": 1}])
+    sync._zones, sync._stamp = [(0.0, (9, 9, 9)), (25.0, (9, 9, 9))], time.monotonic()
+    sync._lit = sync._stamp
+    sock, gate = FakeSocket(), core.threading.Event()
+
+    def slow_info(_host):
+        gate.wait(5)
+        raise requests.ConnectionError()
+
+    run_write(sync, sock, lambda sent: bytes([9] * 6) in sent, slow_info)
+    gate.set()
+    assert bytes([9] * 6) in {p[10:] for p in sock.sent}
+
+
+def test_identify_while_wled_is_slow(monkeypatch):
+    """Ein Testbild kommt sofort, auch wenn die LED-Anzahl noch aussteht."""
+    sync, sock, gate = make_sync(sections=[{"leds": 4, "start": 0, "end": 9}]), FakeSocket(), core.threading.Event()
+    sync._stop = core.threading.Event()  # gilt als laufende Synchronisation, _write sendet
+    sync.identify(1, 4)
+
+    def slow_info(_host):
+        gate.wait(5)
+        return {"count": 4}
+
+    run_write(sync, sock, lambda sent: bool(sent), slow_info)
+    gate.set()
+    assert bytes([0] * 3 + [255] * 3 + [0] * 6) in {p[10:] for p in sock.sent}
 
 
 @pytest.mark.parametrize("running", [False, True])
@@ -103,7 +154,7 @@ def test_identify_lights_only_one_led(running, monkeypatch):
     sync, sock = make_sync(sections=[{"leds": 4, "start": 0, "end": 9}]), FakeSocket()
     with patch.object(core.socket, "socket", return_value=sock), patch.object(
         core.Sync, "_read", lambda _self, stop: stop.wait()
-    ):
+    ), patch.object(core, "wled_info", return_value={"count": 4}):
         if running:
             sync.start()
         sync.identify(2, 4)
@@ -113,6 +164,31 @@ def test_identify_lights_only_one_led(running, monkeypatch):
         sync.stop()
     assert sent and sent == len(sock.sent)  # hört nach Ablauf auf
     assert {p[10:] for p in sock.sent} == {bytes([0] * 6 + [255] * 3 + [0] * 3)}
+
+
+def test_identify_while_stopping_is_not_lost(monkeypatch):
+    monkeypatch.setattr(core, "IDENTIFY_SECONDS", 0.3)
+    sync, sock = make_sync(sections=[{"leds": 4, "start": 0, "end": 9}]), FakeSocket()
+    stopping, release = core.threading.Event(), core.threading.Event()
+
+    def slow_read(_self, stop):
+        stop.wait()
+        stopping.set()
+        release.wait(5)
+
+    with patch.object(core.socket, "socket", return_value=sock), patch.object(
+        core.Sync, "_read", slow_read
+    ), patch.object(core, "wled_info", return_value={"count": 4}):
+        sync.start()
+        off = core.threading.Thread(target=sync.stop)
+        off.start()
+        assert stopping.wait(5)
+        sync.identify(1, 4)  # stop() wartet noch auf den Lese-Thread
+        time.sleep(0.15)
+        release.set()
+        off.join(5)
+        time.sleep(0.3)
+    assert bytes([0] * 3 + [255] * 3 + [0] * 6) in {p[10:] for p in sock.sent}
 
 
 def test_ddp_packets_split_and_push():
@@ -172,13 +248,39 @@ async def test_layout_with_wled_offline(hass, entry, hass_ws_client):
 @pytest.mark.parametrize("sections", [
     [], [{"leds": 0, "start": 0, "end": 9}], [{"leds": 5, "start": None, "end": 9}],
     [{"leds": 5, "start": 0, "end": 51}], [{"leds": 5, "start": 60, "end": 61}],
-    [{"leds": 3000, "start": 0, "end": 9}] * 2,
+    [{"leds": 3000, "start": 0, "end": 9}] * 2, [{"leds": 5, "start": 10.3, "end": 60.31}],
 ])
 async def test_save_rejects_invalid(hass, entry, hass_ws_client, sections):
     client = await hass_ws_client(hass)
     answer = await call(client, "save", entry_id=entry.entry_id, sections=sections)
     assert answer["error"]["code"] == "invalid_format"
     assert "sections" not in entry.options
+
+
+async def test_full_length_with_rounding_is_accepted(hass, entry, hass_ws_client):
+    client = await hass_ws_client(hass)
+    # So lieferte die Oberfläche einen auf volle Länge gezogenen Abschnitt (Länge 50 + 7e-15).
+    sections = [{"leds": 5, "start": 42.901392910514055, "end": 92.90139291051406}]
+    assert (await call(client, "save", entry_id=entry.entry_id, sections=sections))["success"]
+
+
+async def test_two_entries_start_together(hass, enable_custom_integrations):
+    entries = [MockConfigEntry(
+        domain="ambilight_wled", unique_id=mac, data={"tv_ip": "tv", "wled_ip": mac, "user": "u", "key": "k"})
+        for mac in ("aa", "bb")]
+    for e in entries:
+        e.add_to_hass(hass)
+    with patch.object(core.Sync, "start"):
+        # So startet Home Assistant: alle Einträge der Integration gleichzeitig.
+        assert await async_setup_component(hass, "ambilight_wled", {})
+        await hass.async_block_till_done()
+    assert [e.state for e in entries] == [ConfigEntryState.LOADED] * 2
+    await hass.config_entries.async_remove(entries[0].entry_id)
+    await hass.async_block_till_done()
+    assert "ambilight-wled" in hass.data[DATA_PANELS]  # das zweite Gerät braucht die Seite noch
+    await hass.config_entries.async_remove(entries[1].entry_id)
+    await hass.async_block_till_done()
+    assert "ambilight-wled" not in hass.data[DATA_PANELS]
 
 
 async def test_colors_and_identify(hass, entry, hass_ws_client):

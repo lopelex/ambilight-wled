@@ -59,8 +59,10 @@ export function move(section, key, target) {
 /** start liegt danach in 0–50, der Verlauf bleibt gleich. */
 export function normalize(s) {
   if (s.start === null) return s;
-  const start = mod(s.start);
-  return { ...s, start, end: s.end + start - s.start };
+  const round = (v) => Math.round(v * 1e6) / 1e6, start = round(mod(s.start));
+  let end = round(s.end + start - s.start);
+  end = Math.min(start + PERIMETER, Math.max(start - PERIMETER, end));
+  return { ...s, start: start === PERIMETER ? 0 : start, end: start === PERIMETER ? end - PERIMETER : end };
 }
 
 export const reverse = (sections) => sections.slice().reverse()
@@ -96,7 +98,7 @@ const TEXT = {
     fewer: (n) => `${n} LEDs sind nicht zugeordnet und bleiben dunkel.`, more: (n) => `${n} LEDs zu viel. WLED hat weniger.`,
     offline: "WLED ist nicht erreichbar, die LED-Anzahl kann gerade nicht geprüft werden.",
     off: "Die Synchronisation ist aus. Farben erscheinen hier, wenn sie läuft.", waiting: "Der TV liefert gerade keine Farben.",
-    none: "Keine eingerichtete Integration gefunden.", loading: "Lädt …", error: "Fehler", retry: "Neu laden", device: "Gerät", first: "Erste LED", view: "TV mit LED-Streifen",
+    none: "Keine eingerichtete Integration gefunden.", unsaved: "Die Änderungen sind noch nicht übernommen. Trotzdem das Gerät wechseln?", lost: "Keine Verbindung zur Integration, versuche es weiter …", loading: "Lädt …", error: "Fehler", retry: "Neu laden", device: "Gerät", first: "Erste LED", view: "TV mit LED-Streifen",
   },
   en: {
     intro: "Drag the handles along the screen edge until each section sits where it is mounted on the TV. Front view. Filled handle = start, hollow handle = end. Tap an LED to light it up white on the strip for 3 seconds.",
@@ -108,7 +110,7 @@ const TEXT = {
     fewer: (n) => `${n} LEDs are not assigned and stay dark.`, more: (n) => `${n} LEDs too many. WLED has fewer.`,
     offline: "WLED cannot be reached, so the LED count cannot be checked right now.",
     off: "Sync is off. Colours appear here while it is running.", waiting: "The TV is not sending colours right now.",
-    none: "No configured integration found.", loading: "Loading …", error: "Error", retry: "Reload", device: "Device", first: "First LED", view: "TV with LED strip",
+    none: "No configured integration found.", unsaved: "The changes are not applied yet. Switch device anyway?", lost: "No connection to the integration, retrying …", loading: "Loading …", error: "Error", retry: "Reload", device: "Device", first: "First LED", view: "TV with LED strip",
   },
 };
 
@@ -157,7 +159,7 @@ class AmbilightWledPanel extends (globalThis.HTMLElement ?? Object) {
   constructor() {
     super();
     this.attachShadow({ mode: "open" });
-    this._sections = []; this._saved = "[]"; this._zones = []; this._message = ""; this._load = 0;
+    this._sections = []; this._saved = "[]"; this._zones = []; this._grips = []; this._leds = []; this._message = ""; this._load = 0;
   }
 
   set hass(hass) {
@@ -170,7 +172,7 @@ class AmbilightWledPanel extends (globalThis.HTMLElement ?? Object) {
 
   connectedCallback() {
     if (this._hass && !this._t) this._init();
-    else if (this._t) this._poll();
+    else if (this._svg) this._poll();
   }
   disconnectedCallback() { clearTimeout(this._timer); this._pollId = null; }
 
@@ -191,7 +193,7 @@ class AmbilightWledPanel extends (globalThis.HTMLElement ?? Object) {
     this._entry = this._entries[0].entry_id;
     this._build();
     await this._loadLayout();
-    this._poll();
+    if (this.isConnected) this._poll();  // Seite inzwischen verlassen: nicht weiter abfragen
   }
 
   _fail(err, retry) {
@@ -202,7 +204,10 @@ class AmbilightWledPanel extends (globalThis.HTMLElement ?? Object) {
 
   _build() {
     const t = this._t, btn = (text, onclick, className = "") => html("button", { type: "button", textContent: text, onclick, className });
-    const device = html("select", { onchange: () => { this._entry = device.value; this._zones = []; this._loadLayout(); } },
+    const device = html("select", { onchange: () => {
+      if (this._dirty() && !confirm(this._t.unsaved)) { device.value = this._entry; return; }
+      this._entry = device.value; this._zones = []; this._loadLayout();
+    } },
       ...this._entries.map((e) => html("option", { value: e.entry_id, textContent: e.title })));
     this._svg = svg("svg", { viewBox: `${-MARGIN} ${-MARGIN} ${W + 2 * MARGIN} ${H + 2 * MARGIN}`, role: "group", "aria-label": t.view });
     svg("rect", { class: "tv", x: 0, y: 0, width: W, height: H, rx: 6 }, this._svg);
@@ -420,7 +425,10 @@ class AmbilightWledPanel extends (globalThis.HTMLElement ?? Object) {
           this._zones = zones;
           this._live.textContent = zones.length ? "" : running ? this._t.waiting : this._t.off;
         }
-      } catch { this._zones = []; delay = 1000; } // z. B. während die Integration neu lädt
+      } catch { // z. B. während die Integration neu lädt
+        this._zones = []; delay = 1000;
+        if (entry === this._entry) this._live.textContent = this._t.lost;
+      }
       if (this._pollId !== id) return;
       this._paint();
     }
@@ -428,6 +436,7 @@ class AmbilightWledPanel extends (globalThis.HTMLElement ?? Object) {
   }
 
   _paint() {
+    if (!this._svg) return;
     const rgb = (c) => `rgb(${c.map(Math.round).join(" ")})`, zones = this._zones;
     this._leds?.forEach((dot, i) => dot && dot.setAttribute("fill",
       this._mark != null ? (i === this._mark ? "#fff" : "#000")
