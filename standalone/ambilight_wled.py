@@ -6,13 +6,15 @@
                                     die erste LED des Streifens blinkt gelb
   python3 ambilight_wled.py run     Synchronisation starten
 """
-import base64, hashlib, hmac, json, os, secrets, signal, socket, struct, sys, threading, time
+import base64, hashlib, hmac, json, os, re, secrets, signal, socket, struct, sys, threading, time, types
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import requests
 import urllib3
-from requests.auth import HTTPDigestAuth
+from requests.auth import AuthBase, HTTPDigestAuth
+from requests.cookies import extract_cookies_to_jar
+from requests.utils import parse_dict_header
 
 urllib3.disable_warnings()  # Der TV nutzt ein selbstsigniertes Zertifikat.
 
@@ -21,10 +23,6 @@ CONFIG, CREDS = DIR / "config.json", DIR / "credentials.json"
 # Öffentlich bekannter JointSPACE-Schlüssel (auch in ha-philipsjs), kein persönliches Geheimnis.
 SHARED_KEY = base64.b64decode(
     "ZmVay1EQVFOaZhwQ4Kv81ypLAZNczV9sG4KkseXWn1NEk6cXmPKO/MCa9sryslvLCFMnNe4Z4CPXzToowvhHvA==")
-
-# Digest zählt jede Abfrage hoch; bleibt der TV bei derselben Nonce, lehnt er irgendwann mit 401 ab.
-# Darum alle AUTH_RENEW Abfragen neu anmelden und nach einem 401 einmal frisch versuchen.
-AUTH_RENEW = 1000
 
 DEFAULTS = {
     "layout": [{"side": "all", "leds": 0}],
@@ -163,6 +161,55 @@ def prepare(cfg):
 
 
 # ---------------------------------------------------------------- Betrieb
+class SharedDigest(AuthBase):
+    """Digest-Anmeldung für alle TV-Verbindungen gemeinsam.
+
+    Der TV führt nur eine Nonce für alle Verbindungen. Zählt jede Verbindung selbst (nc), sieht er
+    dieselben Zählerstände mehrfach, wechselt die Nonce und lehnt mit 401 ab. Hier zählen alle
+    Verbindungen gemeinsam fortlaufend hoch.
+    """
+
+    def __init__(self, user, key):
+        self.lock, self.digest = threading.Lock(), HTTPDigestAuth(user, key)
+        self.reset()
+
+    def reset(self):
+        with self.lock:  # requests hält den Zustand je Thread; hier gilt er für alle
+            self.digest._thread_local = types.SimpleNamespace()
+            self.digest.init_per_thread_state()
+
+    def header(self, method, url):
+        with self.lock:
+            if self.digest._thread_local.chal:
+                return self.digest.build_digest_header(method, url)
+
+    def __call__(self, r):
+        if h := self.header(r.method, r.url):
+            r.headers["Authorization"] = h
+        r.register_hook("response", self.handle_401)
+        return r
+
+    def handle_401(self, r, **kwargs):
+        s_auth = r.headers.get("www-authenticate", "")
+        if r.status_code != 401 or "digest" not in s_auth.lower() or getattr(r.request, "retried", False):
+            return r
+        with self.lock:
+            self.digest._thread_local.chal = parse_dict_header(
+                re.sub(r"digest ", "", s_auth, count=1, flags=re.IGNORECASE))
+        r.content
+        r.close()
+        prep = r.request.copy()
+        prep.retried = True
+        extract_cookies_to_jar(prep._cookies, r.request, r.raw)
+        prep.prepare_cookies(prep._cookies)
+        if h := self.header(prep.method, prep.url):
+            prep.headers["Authorization"] = h
+        retry = r.connection.send(prep, **kwargs)
+        retry.history.append(r)
+        retry.request = prep
+        return retry
+
+
 class Busy(Exception):
     """Der TV ist überlastet (HTTP 503): langsamer abfragen, aber nicht als Ausfall zählen."""
 
@@ -181,16 +228,16 @@ class Sync:
         # Drosselung bei HTTP 503: Takt verdoppeln (höchstens 1x/s, bis 8x), nach 30 s Ruhe halbieren.
         self.throttle, self.slowed, self.calm = 1, 0.0, 0.0
         self.t_log = self.t0 = time.monotonic()
+        cred = json.loads(CREDS.read_text())
+        self.auth = SharedDigest(cred["user"], cred["key"])
         for i in range(1, n):
             threading.Thread(target=self.poll, args=(i * interval / n, interval, n), daemon=True).start()
         self.poll(0, interval, n)
 
     def poll(self, delay, interval, n):
-        cred = json.loads(CREDS.read_text())
         url = f"https://{self.cfg['tv_ip']}:1926/6/ambilight/processed"
         s = requests.Session()
-        s.verify = False
-        uses, proven = AUTH_RENEW, False  # proven: Anmeldung hat schon eine gute Antwort bekommen
+        s.verify, s.auth = False, self.auth  # wiederholt bei 401 selbst einmal
 
         def next_slot():  # nächster eigener Takt, damit die Verbindungen versetzt bleiben
             k = -((self.t0 + delay - time.monotonic()) // interval)
@@ -210,21 +257,11 @@ class Sync:
                 self.sent += 1
                 ticket = self.sent
             try:
-                if uses >= AUTH_RENEW:
-                    s.auth, uses, proven = HTTPDigestAuth(cred["user"], cred["key"]), 0, False
-                uses += 1
                 r = s.get(url, timeout=(2, 2))
-                if r.status_code == 401 and proven:
-                    s.auth, uses, proven = HTTPDigestAuth(cred["user"], cred["key"]), 1, False
-                    with self.lock:  # eigene, neuere Nummer, sonst würde das Bild verworfen
-                        self.sent += 1
-                        ticket = self.sent
-                    r = s.get(url, timeout=(1, 1))
                 if r.status_code == 503:
                     self.slow_down()
                     raise Busy
                 r.raise_for_status()
-                proven = True
                 zones = zones_from_tv(r.json())
                 if not zones:
                     raise ValueError("keine Ambilight-Zonen")

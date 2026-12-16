@@ -12,9 +12,12 @@ import socket
 import struct
 import threading
 import time
+import types
 
 import requests
-from requests.auth import HTTPDigestAuth
+from requests.auth import AuthBase, HTTPDigestAuth
+from requests.cookies import extract_cookies_to_jar
+from requests.utils import parse_dict_header
 import urllib3
 
 _LOGGER = logging.getLogger(__name__)
@@ -33,9 +36,6 @@ IDENTIFY_SECONDS = 3
 THROTTLE_MAX = 8
 THROTTLE_STEP = 1.0
 THROTTLE_RECOVER = 30.0
-# Die Digest-Anmeldung zählt jede Abfrage hoch (nc). Bleibt der TV bei derselben Nonce, lehnt er
-# irgendwann mit 401 ab; eine frische Anmeldung beginnt wieder bei 1. So viele Abfragen je Anmeldung:
-AUTH_RENEW = 1000
 
 
 class PairError(Exception):
@@ -100,13 +100,73 @@ def wled_info(host: str) -> dict:
     return {"name": r["name"], "mac": r["mac"], "count": r["leds"]["count"]}
 
 
-def _nonce_note(auth: HTTPDigestAuth, r: requests.Response) -> str:
-    """Für das Debug-Log: Zählerstand und ob der TV bei seiner Nonce geblieben ist."""
-    state = getattr(auth, "_thread_local", None)
-    sent, nc = getattr(state, "last_nonce", ""), getattr(state, "nonce_count", 0)
-    m = re.search(r'nonce="([^"]*)"', r.headers.get("www-authenticate", ""))
-    got = m.group(1) if m else None
-    return f"nc={nc}, Nonce des TV {'fehlt' if not got else 'unverändert' if got == sent else 'neu'}"
+class SharedDigest(AuthBase):
+    """Digest-Anmeldung für alle TV-Verbindungen gemeinsam.
+
+    Der TV führt nur eine Nonce für alle Verbindungen. Zählt jede Verbindung selbst (nc), sieht er
+    dieselben Zählerstände mehrfach, hält das für Wiederholungen, wechselt die Nonce und lehnt
+    mit 401 ab. Hier zählen alle Verbindungen gemeinsam fortlaufend hoch.
+    """
+
+    def __init__(self, user: str, key: str) -> None:
+        self._lock = threading.Lock()
+        self._digest = HTTPDigestAuth(user, key)
+        self.reset()
+
+    def reset(self) -> None:
+        """Vergisst Nonce und Zähler; die nächste Abfrage holt sich eine neue Nonce."""
+        with self._lock:
+            # requests hält den Zustand je Thread; hier soll er für alle Threads gelten.
+            self._digest._thread_local = types.SimpleNamespace()
+            self._digest.init_per_thread_state()
+
+    @property
+    def _state(self) -> types.SimpleNamespace:
+        return self._digest._thread_local
+
+    def _header(self, method: str, url: str) -> str | None:
+        with self._lock:
+            if not self._state.chal:
+                return None
+            return self._digest.build_digest_header(method, url)
+
+    def __call__(self, r: requests.PreparedRequest) -> requests.PreparedRequest:
+        if header := self._header(r.method, r.url):
+            r.headers["Authorization"] = header
+        r.register_hook("response", self._handle_401)
+        return r
+
+    def _handle_401(self, r: requests.Response, **kwargs) -> requests.Response:
+        s_auth = r.headers.get("www-authenticate", "")
+        if r.status_code != 401 or "digest" not in s_auth.lower() or getattr(r.request, "retried", False):
+            return r
+        chal = parse_dict_header(re.sub(r"digest ", "", s_auth, count=1, flags=re.IGNORECASE))
+        with self._lock:
+            old, nc = self._state.chal.get("nonce"), self._state.nonce_count
+            self._state.chal = chal  # neue Nonce: build_digest_header beginnt wieder bei nc=1
+        if old:  # beim allerersten Mal ist das normal
+            _LOGGER.debug("TV verlangt neue Anmeldung (%s, bisher nc=%s)",
+                          "neue Nonce" if chal.get("nonce") != old else "gleiche Nonce", nc)
+        r.content  # Antwort lesen, damit die Verbindung frei wird
+        r.close()
+        prep = r.request.copy()
+        prep.retried = True
+        extract_cookies_to_jar(prep._cookies, r.request, r.raw)
+        prep.prepare_cookies(prep._cookies)
+        if header := self._header(prep.method, prep.url):
+            prep.headers["Authorization"] = header
+        retry = r.connection.send(prep, **kwargs)
+        retry.history.append(r)
+        retry.request = prep
+        return retry
+
+    def note(self, r: requests.Response) -> str:
+        """Für das Debug-Log: Zählerstand und ob der TV bei seiner Nonce geblieben ist."""
+        with self._lock:
+            sent, nc = self._state.last_nonce, self._state.nonce_count
+        m = re.search(r'nonce="([^"]*)"', r.headers.get("www-authenticate", ""))
+        got = m.group(1) if m else None
+        return f"nc={nc}, Nonce des TV {'fehlt' if not got else 'unverändert' if got == sent else 'neu'}"
 
 
 def zones_from_tv(data: dict) -> list:
@@ -222,7 +282,7 @@ class _Reads:
         self.sent = self.shown = self.fails = self.frames = 0
         self.connections = connections
         self.limit = 3 * connections  # so viele Fehler am Stück gelten als "TV weg"
-        self.denied = False
+        self.denied = 0  # abgelehnte Abfragen am Stück; der TV lehnt auch mal einzeln ab
         self.since = time.monotonic()
         self.slowed = 0.0  # letzte Verdopplung des Abfragetakts
         self.calm = 0.0  # letztes 503 oder letzte Halbierung
@@ -340,24 +400,25 @@ class Sync:
         n = max(1, int(self.opts["tv_requests"]))
         interval = n / max(1, float(self.opts["tv_fps"]))
         reads = _Reads(n)
+        auth = SharedDigest(self.user, self.key)
         workers = [
             threading.Thread(
-                target=self._poll, args=(stop, reads, i * interval / n, interval),
+                target=self._poll, args=(stop, reads, auth, i * interval / n, interval),
                 daemon=True, name=f"ambilight_wled_tv{i}")
             for i in range(1, n)
         ]
         for t in workers:
             t.start()
-        self._poll(stop, reads, 0, interval)
+        self._poll(stop, reads, auth, 0, interval)
         # stop() wartet höchstens 6 s auf diesen Thread; danach veröffentlicht niemand mehr etwas.
         end = time.monotonic() + 5
         for t in workers:
             t.join(max(0, end - time.monotonic()))
 
-    def _poll(self, stop: threading.Event, reads: _Reads, delay: float, interval: float) -> None:
+    def _poll(self, stop: threading.Event, reads: _Reads, auth: SharedDigest, delay: float,
+              interval: float) -> None:
         s = _session()
-        uses = AUTH_RENEW  # erste Abfrage: neue Anmeldung
-        proven = False  # hat diese Anmeldung schon eine gute Antwort bekommen?
+        s.auth = auth  # wiederholt bei 401 selbst einmal, mit der Nonce aus der Antwort
         url = f"https://{self.tv}:1926/6/ambilight/processed"
         due = time.monotonic() + delay
         stop.wait(delay)
@@ -367,28 +428,14 @@ class Sync:
                 reads.sent += 1
                 ticket = reads.sent
             try:
-                if uses >= AUTH_RENEW:
-                    if s.auth is not None:
-                        _LOGGER.debug("%s: neue Anmeldung nach %s Abfragen",
-                                      threading.current_thread().name, uses)
-                    s.auth, uses, proven = HTTPDigestAuth(self.user, self.key), 0, False
-                uses += 1
                 r = s.get(url, timeout=(2, 2))
                 if r.status_code == 401:
-                    _LOGGER.debug("HTTP 401 nach %s Abfragen mit dieser Anmeldung (%s)",
-                                  uses, _nonce_note(s.auth, r))
-                if r.status_code == 401 and proven and not stop.is_set():
-                    # Eine Anmeldung, die schon ging, scheitert vielleicht nur an ihrem Zähler:
-                    # einmal mit frischer versuchen. Klappt das nicht, bis zum nächsten Erfolg nicht mehr.
-                    s.auth, uses, proven = HTTPDigestAuth(self.user, self.key), 1, False
-                    with reads.lock:  # eigene, neuere Nummer, sonst würde das Bild verworfen
-                        reads.sent += 1
-                        ticket = reads.sent
-                    r = s.get(url, timeout=(1, 1))
-                    _LOGGER.debug("Frische Anmeldung nach HTTP 401: HTTP %s", r.status_code)
+                    _LOGGER.debug("HTTP 401 auch nach neuer Anmeldung (%s)", auth.note(r))
                 if r.status_code in (401, 403):
                     with reads.lock:
-                        warn, reads.denied = not reads.denied, True
+                        reads.denied += 1
+                        # 403 ist eindeutig; ein einzelnes 401 kommt bei diesem TV auch mal so vor.
+                        warn = reads.denied == (1 if r.status_code == 403 else reads.limit)
                     if warn:
                         _LOGGER.warning(
                             "TV lehnt den Zugang ab (HTTP %s). Falls das so bleibt, die "
@@ -397,14 +444,13 @@ class Sync:
                     self._slow_down(reads, stop)
                     raise _Busy
                 r.raise_for_status()
-                proven = True
                 zones = zones_from_tv(r.json())
                 if len(zones) < 2:
                     raise ValueError("keine Ambilight-Zonen")
                 with reads.lock:
                     if stop.is_set():  # stop() hat schon aufgeräumt
                         return
-                    reads.fails, reads.denied = 0, False
+                    reads.fails = reads.denied = 0
                     self._speed_up(reads)
                     # Eine ältere Abfrage, die erst jetzt ankommt, würde das Bild zurückspringen lassen.
                     if ticket > reads.shown:

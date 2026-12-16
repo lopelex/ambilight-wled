@@ -257,40 +257,10 @@ def test_stop_resets_throttle():
     assert sync.throttle == 1
 
 
-def test_401_retries_with_fresh_login(caplog):
-    """Lehnt der TV die alte Anmeldung ab, hilft eine frische (Nonce-Zähler wieder bei 1)."""
-    sync = make_sync()
-    stop, seen, rejected = threading.Event(), [], set()
-
-    def get(session, *_args, **_kwargs):
-        if len(seen) >= 6:
-            stop.set()
-            raise requests.ConnectionError()
-        seen.append(session.auth)
-        if len(seen) == 3:  # die dritte Abfrage mit derselben Anmeldung wird abgelehnt
-            rejected.add(id(session.auth))
-        return response({}, 401) if id(session.auth) in rejected else response(GOOD)
-
-    with patch.object(requests.Session, "get", autospec=True, side_effect=get), patch.object(stop, "wait"):
-        sync._read(stop)
-    assert seen[3] is not seen[2] and sync.tv_online and not warnings(caplog)
-
-
-def test_login_is_renewed_regularly(monkeypatch):
-    monkeypatch.setattr(core, "AUTH_RENEW", 2)
-    sync = make_sync()
-    stop, seen = threading.Event(), []
-
-    def get(session, *_args, **_kwargs):
-        if len(seen) >= 5:
-            stop.set()
-            raise requests.ConnectionError()
-        seen.append(session.auth)
-        return response(GOOD)
-
-    with patch.object(requests.Session, "get", autospec=True, side_effect=get), patch.object(stop, "wait"):
-        sync._read(stop)
-    assert [len({id(a) for a in seen[i:i + 2]}) for i in (0, 2)] == [1, 1] and seen[1] is not seen[2]
+def test_single_401_does_not_warn(caplog):
+    """Der TV lehnt gelegentlich einzeln ab: kein Grund zur Warnung."""
+    read(make_sync(), [response(GOOD), response({}, 401), response({}, 401), response(GOOD)])
+    assert not warnings(caplog)
 
 
 def test_debug_log_tells_connect(caplog):
@@ -312,49 +282,15 @@ def test_denied_access_warns_once(status, caplog):
 
 
 def test_denied_access_warns_again_after_success(caplog):
-    # Nach dem Erfolg wird das erste 401 einmal mit frischer Anmeldung wiederholt (4 + 1 Antworten).
+    # Erst drei abgelehnte Abfragen am Stück (bei einer Verbindung) lösen die Warnung aus.
     denied = [response({}, 401)] * 3
-    read(make_sync(), [*denied, response(GOOD), response({}, 401), *denied])
+    read(make_sync(), [*denied, response(GOOD), *denied])
     assert len(warnings(caplog)) == 2
 
 
-def polled_auths(sync, answers):
-    """Lässt die Leseschleife laufen und gibt die Anmeldung jeder Abfrage zurück."""
-    stop, seen, left = threading.Event(), [], list(answers)
-
-    def get(session, *_args, **_kwargs):
-        if not left:
-            stop.set()
-            raise requests.ConnectionError()
-        seen.append(session.auth)
-        return left.pop(0)
-
-    with patch.object(requests.Session, "get", autospec=True, side_effect=get), patch.object(stop, "wait"):
-        sync._read(stop)
-    return seen
-
-
-def test_lasting_401_is_retried_only_once():
-    """Bleibt der Zugang gesperrt, nicht bei jeder Abfrage doppelt anfragen."""
-    seen = polled_auths(make_sync(), [response(GOOD)] + [response({}, 401)] * 6)
-    assert len(seen) == 7 and len({id(a) for a in seen}) == 2
-
-
-def test_403_is_not_retried():
-    seen = polled_auths(make_sync(), [response(GOOD)] + [response({}, 403)] * 3)
-    assert len({id(a) for a in seen}) == 1
-
-
-def test_401_is_logged_with_nonce(caplog):
-    auth = core.HTTPDigestAuth("u", "k")
-    auth.init_per_thread_state()
-    auth._thread_local.last_nonce, auth._thread_local.nonce_count = "abc", 70000
-    r = response({}, 401)
-    r.headers["WWW-Authenticate"] = 'Digest realm="x", nonce="abc", qop="auth"'
-    assert core._nonce_note(auth, r) == "nc=70000, Nonce des TV unverändert"
-    r.headers["WWW-Authenticate"] = 'Digest realm="x", nonce="neu", qop="auth"'
-    assert core._nonce_note(auth, r).endswith("neu")
-    assert core._nonce_note(core.HTTPDigestAuth("u", "k"), response({}, 401)).endswith("fehlt")
+def test_first_403_warns_at_once(caplog):
+    read(make_sync(), [response(GOOD), response({}, 403)])
+    assert len(warnings(caplog)) == 1
 
 
 def test_offline_tv_does_not_warn(caplog):
