@@ -6,6 +6,7 @@ import hashlib
 import hmac
 import logging
 import math
+import re
 import secrets
 import socket
 import struct
@@ -97,6 +98,15 @@ def wled_info(host: str) -> dict:
     """Name, MAC und LED-Anzahl von WLED."""
     r = requests.get(f"http://{host}/json/info", timeout=5).json()
     return {"name": r["name"], "mac": r["mac"], "count": r["leds"]["count"]}
+
+
+def _nonce_note(auth: HTTPDigestAuth, r: requests.Response) -> str:
+    """Für das Debug-Log: Zählerstand und ob der TV bei seiner Nonce geblieben ist."""
+    state = getattr(auth, "_thread_local", None)
+    sent, nc = getattr(state, "last_nonce", ""), getattr(state, "nonce_count", 0)
+    m = re.search(r'nonce="([^"]*)"', r.headers.get("www-authenticate", ""))
+    got = m.group(1) if m else None
+    return f"nc={nc}, Nonce des TV {'fehlt' if not got else 'unverändert' if got == sent else 'neu'}"
 
 
 def zones_from_tv(data: dict) -> list:
@@ -259,6 +269,7 @@ class Sync:
         """Lässt kurz nur eine LED leuchten, auch bei ausgeschalteter Synchronisation."""
         data = bytearray(3 * max(count, led + 1))
         data[3 * led:3 * led + 3] = b"\xff\xff\xff"
+        _LOGGER.debug("Test-LED %s leuchtet %s s", led, IDENTIFY_SECONDS)
         with self._mark_lock:
             self._mark = (bytes(data), time.monotonic() + IDENTIFY_SECONDS)
             if not self._writing and not (self._marker and self._marker.is_alive()):
@@ -292,6 +303,10 @@ class Sync:
             if self.running:
                 return
             _quiet()
+            _LOGGER.debug(
+                "Synchronisation startet: TV %s, WLED %s, %s Verbindung(en), %s TV-Abfragen/s, "
+                "%s LED-Bilder/s", self.tv, self.wled, self.opts["tv_requests"], self.opts["tv_fps"],
+                self.opts["led_fps"])
             self._stop = threading.Event()
             self._zones = None
             self._threads = [
@@ -312,6 +327,8 @@ class Sync:
                 self._mark = None
             for t in self._threads:
                 t.join(6)
+            late = [t.name for t in self._threads if t.is_alive()]
+            _LOGGER.debug("Synchronisation gestoppt%s", f", noch laufend: {late}" if late else "")
             self._stop, self.tv_online, self.fps, self.throttle = None, False, 0.0, 1
 
     def _read(self, stop: threading.Event) -> None:
@@ -340,6 +357,7 @@ class Sync:
     def _poll(self, stop: threading.Event, reads: _Reads, delay: float, interval: float) -> None:
         s = _session()
         uses = AUTH_RENEW  # erste Abfrage: neue Anmeldung
+        proven = False  # hat diese Anmeldung schon eine gute Antwort bekommen?
         url = f"https://{self.tv}:1926/6/ambilight/processed"
         due = time.monotonic() + delay
         stop.wait(delay)
@@ -350,13 +368,24 @@ class Sync:
                 ticket = reads.sent
             try:
                 if uses >= AUTH_RENEW:
-                    s.auth, uses = HTTPDigestAuth(self.user, self.key), 0
+                    if s.auth is not None:
+                        _LOGGER.debug("%s: neue Anmeldung nach %s Abfragen",
+                                      threading.current_thread().name, uses)
+                    s.auth, uses, proven = HTTPDigestAuth(self.user, self.key), 0, False
                 uses += 1
                 r = s.get(url, timeout=(2, 2))
-                if r.status_code in (401, 403) and uses > 1:
-                    # Vielleicht nur der Zähler der alten Anmeldung: mit frischer gleich noch einmal.
-                    s.auth, uses = HTTPDigestAuth(self.user, self.key), 1
-                    r = s.get(url, timeout=(2, 2))
+                if r.status_code == 401:
+                    _LOGGER.debug("HTTP 401 nach %s Abfragen mit dieser Anmeldung (%s)",
+                                  uses, _nonce_note(s.auth, r))
+                if r.status_code == 401 and proven and not stop.is_set():
+                    # Eine Anmeldung, die schon ging, scheitert vielleicht nur an ihrem Zähler:
+                    # einmal mit frischer versuchen. Klappt das nicht, bis zum nächsten Erfolg nicht mehr.
+                    s.auth, uses, proven = HTTPDigestAuth(self.user, self.key), 1, False
+                    with reads.lock:  # eigene, neuere Nummer, sonst würde das Bild verworfen
+                        reads.sent += 1
+                        ticket = reads.sent
+                    r = s.get(url, timeout=(1, 1))
+                    _LOGGER.debug("Frische Anmeldung nach HTTP 401: HTTP %s", r.status_code)
                 if r.status_code in (401, 403):
                     with reads.lock:
                         warn, reads.denied = not reads.denied, True
@@ -368,6 +397,7 @@ class Sync:
                     self._slow_down(reads, stop)
                     raise _Busy
                 r.raise_for_status()
+                proven = True
                 zones = zones_from_tv(r.json())
                 if len(zones) < 2:
                     raise ValueError("keine Ambilight-Zonen")
@@ -381,6 +411,8 @@ class Sync:
                         now = time.monotonic()
                         if not self.tv_online or any(max(c) > 3 for _, c in zones):
                             self._lit = now
+                        if not self.tv_online:
+                            _LOGGER.debug("TV verbunden, liefert %s Zonen", len(zones))
                         self._zones, self._stamp, self.tv_online = zones, now, True
                         reads.shown, reads.frames = ticket, reads.frames + 1
             except _Busy:
@@ -401,6 +433,8 @@ class Sync:
             with reads.lock:
                 if not stop.is_set() and t - reads.since >= 10:
                     self.fps = round(reads.frames / (t - reads.since), 1)
+                    _LOGGER.debug("%s Bilder/s vom TV, Drosselung 1/%s, %s Fehler am Stück",
+                                  self.fps, self.throttle, reads.fails)
                     reads.frames, reads.since = 0, t
             # Fester Takt je Verbindung, damit die Verbindungen gegeneinander versetzt bleiben.
             # Ist eine Abfrage länger gelaufen, geht die nächste sofort los.
@@ -442,17 +476,20 @@ class Sync:
             # LEDs ohne Zuordnung schwarz mitsenden, sonst behalten sie ihre letzte Farbe.
             count = self._wled_count(stop)
             out["pos"] = pos + [None] * (count - len(pos))
+            _LOGGER.debug("LED-Anordnung: %s zugeordnet, WLED hat %s", len(pos), count)
             return
         total = int(self.opts["leds_total"])
         if not total and not any(self.opts[f"leds_{s}"] for s in SIDES):
             total = self._wled_count(stop)
         out["pos"] = led_positions(self.opts, total)
+        _LOGGER.debug("LED-Anordnung nach Seiten: %s LEDs", len(out["pos"]))
 
     def _wled_count(self, stop: threading.Event) -> int:
         while not stop.is_set():
             try:
                 return int(wled_info(self.wled)["count"])
-            except (requests.RequestException, ValueError, KeyError, TypeError):
+            except (requests.RequestException, ValueError, KeyError, TypeError) as err:
+                _LOGGER.debug("WLED %s liefert keine LED-Anzahl (%s), neuer Versuch in 10 s", self.wled, err)
                 stop.wait(10)
         return 0
 
@@ -462,6 +499,7 @@ class Sync:
             target=self._layout, args=(stop, layout), daemon=True, name="ambilight_wled_layout"
         ).start()
         seq, cur, last = 0, None, time.monotonic()
+        idle = "Start"  # warum gerade nichts an WLED geht; None = es wird gesendet
         tau = self.opts["smoothing_ms"] / 1000
         step = 1 / max(1, float(self.opts["led_fps"]))
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
@@ -469,9 +507,19 @@ class Sync:
                 now = time.monotonic()
                 zones, pos = self._zones, layout.get("pos")
                 # Ohne frische Farben senden wir nichts; WLED kehrt dann zum normalen Licht zurück.
+                fresh = zones and now - self._stamp < 1.5
+                why = ("LED-Anordnung fehlt noch" if pos is None else
+                       "keine frischen Farben vom TV" if not fresh else
+                       f"Bild seit {BLACK_TIMEOUT} s schwarz" if now - self._lit >= BLACK_TIMEOUT else None)
+                if why != idle and not self._marked():
+                    if why is None:
+                        _LOGGER.debug("Sende Farben an WLED")
+                    elif idle is None:
+                        _LOGGER.debug("Sende nichts mehr an WLED (%s), WLED zeigt wieder sein normales Licht", why)
+                    idle = why
                 if mark := self._marked():
                     seq, cur = self._send(sock, mark, seq), None
-                elif pos is not None and zones and now - self._stamp < 1.5 and now - self._lit < BLACK_TIMEOUT:
+                elif why is None:
                     goal = [
                         [0, 0, 0] if p is None else adjust(sample(zones, p), self.opts) for p in pos
                     ]

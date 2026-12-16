@@ -293,6 +293,13 @@ def test_login_is_renewed_regularly(monkeypatch):
     assert [len({id(a) for a in seen[i:i + 2]}) for i in (0, 2)] == [1, 1] and seen[1] is not seen[2]
 
 
+def test_debug_log_tells_connect(caplog):
+    caplog.set_level(logging.DEBUG, logger=core.__name__)
+    sync = make_sync()
+    read(sync, [response(GOOD)])
+    assert "TV verbunden, liefert 4 Zonen" in caplog.text
+
+
 def warnings(caplog):
     return [r for r in caplog.records if r.name == core.__name__ and r.levelno == logging.WARNING]
 
@@ -305,9 +312,49 @@ def test_denied_access_warns_once(status, caplog):
 
 
 def test_denied_access_warns_again_after_success(caplog):
+    # Nach dem Erfolg wird das erste 401 einmal mit frischer Anmeldung wiederholt (4 + 1 Antworten).
     denied = [response({}, 401)] * 3
-    read(make_sync(), [*denied, response(GOOD), *denied])
+    read(make_sync(), [*denied, response(GOOD), response({}, 401), *denied])
     assert len(warnings(caplog)) == 2
+
+
+def polled_auths(sync, answers):
+    """Lässt die Leseschleife laufen und gibt die Anmeldung jeder Abfrage zurück."""
+    stop, seen, left = threading.Event(), [], list(answers)
+
+    def get(session, *_args, **_kwargs):
+        if not left:
+            stop.set()
+            raise requests.ConnectionError()
+        seen.append(session.auth)
+        return left.pop(0)
+
+    with patch.object(requests.Session, "get", autospec=True, side_effect=get), patch.object(stop, "wait"):
+        sync._read(stop)
+    return seen
+
+
+def test_lasting_401_is_retried_only_once():
+    """Bleibt der Zugang gesperrt, nicht bei jeder Abfrage doppelt anfragen."""
+    seen = polled_auths(make_sync(), [response(GOOD)] + [response({}, 401)] * 6)
+    assert len(seen) == 7 and len({id(a) for a in seen}) == 2
+
+
+def test_403_is_not_retried():
+    seen = polled_auths(make_sync(), [response(GOOD)] + [response({}, 403)] * 3)
+    assert len({id(a) for a in seen}) == 1
+
+
+def test_401_is_logged_with_nonce(caplog):
+    auth = core.HTTPDigestAuth("u", "k")
+    auth.init_per_thread_state()
+    auth._thread_local.last_nonce, auth._thread_local.nonce_count = "abc", 70000
+    r = response({}, 401)
+    r.headers["WWW-Authenticate"] = 'Digest realm="x", nonce="abc", qop="auth"'
+    assert core._nonce_note(auth, r) == "nc=70000, Nonce des TV unverändert"
+    r.headers["WWW-Authenticate"] = 'Digest realm="x", nonce="neu", qop="auth"'
+    assert core._nonce_note(auth, r).endswith("neu")
+    assert core._nonce_note(core.HTTPDigestAuth("u", "k"), response({}, 401)).endswith("fehlt")
 
 
 def test_offline_tv_does_not_warn(caplog):

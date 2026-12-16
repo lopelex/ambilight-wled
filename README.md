@@ -60,6 +60,15 @@ Meldet der TV, dass er überlastet ist (HTTP 503), fragt die Integration nur noc
 weiteren 503 bis auf ein Achtel. Nach 30 Sekunden ohne 503 wird sie schrittweise wieder schneller.
 An der WLED-Konfiguration wird nichts geändert.
 
+## Fehlersuche
+
+Ausführliche Meldungen (Start und Stopp, TV verbunden oder getrennt, Bildrate, Anmeldung, Senden an WLED)
+schaltet dieser Eintrag in der `configuration.yaml` ein:
+
+    logger:
+      logs:
+        custom_components.ambilight_wled: debug
+
 ## Ohne Home Assistant
 
 `standalone/` enthält dieselbe Funktion als einzelnes Programm. Nicht gleichzeitig mit der Integration betreiben.

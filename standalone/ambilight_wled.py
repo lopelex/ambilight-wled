@@ -22,6 +22,10 @@ CONFIG, CREDS = DIR / "config.json", DIR / "credentials.json"
 SHARED_KEY = base64.b64decode(
     "ZmVay1EQVFOaZhwQ4Kv81ypLAZNczV9sG4KkseXWn1NEk6cXmPKO/MCa9sryslvLCFMnNe4Z4CPXzToowvhHvA==")
 
+# Digest zählt jede Abfrage hoch; bleibt der TV bei derselben Nonce, lehnt er irgendwann mit 401 ab.
+# Darum alle AUTH_RENEW Abfragen neu anmelden und nach einem 401 einmal frisch versuchen.
+AUTH_RENEW = 1000
+
 DEFAULTS = {
     "layout": [{"side": "all", "leds": 0}],
     "tv_fps": 30, "tv_requests": 2, "led_fps": 40, "smoothing_ms": 80,
@@ -186,9 +190,7 @@ class Sync:
         url = f"https://{self.cfg['tv_ip']}:1926/6/ambilight/processed"
         s = requests.Session()
         s.verify = False
-        # Digest zählt jede Abfrage hoch; bleibt der TV bei derselben Nonce, lehnt er irgendwann
-        # mit 401 ab. Darum alle 1000 Abfragen und nach einem 401 neu anmelden.
-        uses = 1000
+        uses, proven = AUTH_RENEW, False  # proven: Anmeldung hat schon eine gute Antwort bekommen
 
         def next_slot():  # nächster eigener Takt, damit die Verbindungen versetzt bleiben
             k = -((self.t0 + delay - time.monotonic()) // interval)
@@ -208,17 +210,21 @@ class Sync:
                 self.sent += 1
                 ticket = self.sent
             try:
-                if uses >= 1000:
-                    s.auth, uses = HTTPDigestAuth(cred["user"], cred["key"]), 0
+                if uses >= AUTH_RENEW:
+                    s.auth, uses, proven = HTTPDigestAuth(cred["user"], cred["key"]), 0, False
                 uses += 1
                 r = s.get(url, timeout=(2, 2))
-                if r.status_code in (401, 403) and uses > 1:
-                    s.auth, uses = HTTPDigestAuth(cred["user"], cred["key"]), 1
-                    r = s.get(url, timeout=(2, 2))
+                if r.status_code == 401 and proven:
+                    s.auth, uses, proven = HTTPDigestAuth(cred["user"], cred["key"]), 1, False
+                    with self.lock:  # eigene, neuere Nummer, sonst würde das Bild verworfen
+                        self.sent += 1
+                        ticket = self.sent
+                    r = s.get(url, timeout=(1, 1))
                 if r.status_code == 503:
                     self.slow_down()
                     raise Busy
                 r.raise_for_status()
+                proven = True
                 zones = zones_from_tv(r.json())
                 if not zones:
                     raise ValueError("keine Ambilight-Zonen")
