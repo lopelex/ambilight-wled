@@ -185,7 +185,10 @@ class Sync:
         cred = json.loads(CREDS.read_text())
         url = f"https://{self.cfg['tv_ip']}:1926/6/ambilight/processed"
         s = requests.Session()
-        s.verify, s.auth = False, HTTPDigestAuth(cred["user"], cred["key"])
+        s.verify = False
+        # Digest zählt jede Abfrage hoch; bleibt der TV bei derselben Nonce, lehnt er irgendwann
+        # mit 401 ab. Darum alle 1000 Abfragen und nach einem 401 neu anmelden.
+        uses = 1000
 
         def next_slot():  # nächster eigener Takt, damit die Verbindungen versetzt bleiben
             k = -((self.t0 + delay - time.monotonic()) // interval)
@@ -205,7 +208,13 @@ class Sync:
                 self.sent += 1
                 ticket = self.sent
             try:
+                if uses >= 1000:
+                    s.auth, uses = HTTPDigestAuth(cred["user"], cred["key"]), 0
+                uses += 1
                 r = s.get(url, timeout=(2, 2))
+                if r.status_code in (401, 403) and uses > 1:
+                    s.auth, uses = HTTPDigestAuth(cred["user"], cred["key"]), 1
+                    r = s.get(url, timeout=(2, 2))
                 if r.status_code == 503:
                     self.slow_down()
                     raise Busy

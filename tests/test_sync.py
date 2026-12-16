@@ -257,6 +257,42 @@ def test_stop_resets_throttle():
     assert sync.throttle == 1
 
 
+def test_401_retries_with_fresh_login(caplog):
+    """Lehnt der TV die alte Anmeldung ab, hilft eine frische (Nonce-Zähler wieder bei 1)."""
+    sync = make_sync()
+    stop, seen, rejected = threading.Event(), [], set()
+
+    def get(session, *_args, **_kwargs):
+        if len(seen) >= 6:
+            stop.set()
+            raise requests.ConnectionError()
+        seen.append(session.auth)
+        if len(seen) == 3:  # die dritte Abfrage mit derselben Anmeldung wird abgelehnt
+            rejected.add(id(session.auth))
+        return response({}, 401) if id(session.auth) in rejected else response(GOOD)
+
+    with patch.object(requests.Session, "get", autospec=True, side_effect=get), patch.object(stop, "wait"):
+        sync._read(stop)
+    assert seen[3] is not seen[2] and sync.tv_online and not warnings(caplog)
+
+
+def test_login_is_renewed_regularly(monkeypatch):
+    monkeypatch.setattr(core, "AUTH_RENEW", 2)
+    sync = make_sync()
+    stop, seen = threading.Event(), []
+
+    def get(session, *_args, **_kwargs):
+        if len(seen) >= 5:
+            stop.set()
+            raise requests.ConnectionError()
+        seen.append(session.auth)
+        return response(GOOD)
+
+    with patch.object(requests.Session, "get", autospec=True, side_effect=get), patch.object(stop, "wait"):
+        sync._read(stop)
+    assert [len({id(a) for a in seen[i:i + 2]}) for i in (0, 2)] == [1, 1] and seen[1] is not seen[2]
+
+
 def warnings(caplog):
     return [r for r in caplog.records if r.name == core.__name__ and r.levelno == logging.WARNING]
 

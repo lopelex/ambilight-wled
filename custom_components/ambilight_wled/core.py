@@ -32,6 +32,9 @@ IDENTIFY_SECONDS = 3
 THROTTLE_MAX = 8
 THROTTLE_STEP = 1.0
 THROTTLE_RECOVER = 30.0
+# Die Digest-Anmeldung zählt jede Abfrage hoch (nc). Bleibt der TV bei derselben Nonce, lehnt er
+# irgendwann mit 401 ab; eine frische Anmeldung beginnt wieder bei 1. So viele Abfragen je Anmeldung:
+AUTH_RENEW = 1000
 
 
 class PairError(Exception):
@@ -336,7 +339,7 @@ class Sync:
 
     def _poll(self, stop: threading.Event, reads: _Reads, delay: float, interval: float) -> None:
         s = _session()
-        s.auth = HTTPDigestAuth(self.user, self.key)
+        uses = AUTH_RENEW  # erste Abfrage: neue Anmeldung
         url = f"https://{self.tv}:1926/6/ambilight/processed"
         due = time.monotonic() + delay
         stop.wait(delay)
@@ -346,7 +349,14 @@ class Sync:
                 reads.sent += 1
                 ticket = reads.sent
             try:
+                if uses >= AUTH_RENEW:
+                    s.auth, uses = HTTPDigestAuth(self.user, self.key), 0
+                uses += 1
                 r = s.get(url, timeout=(2, 2))
+                if r.status_code in (401, 403) and uses > 1:
+                    # Vielleicht nur der Zähler der alten Anmeldung: mit frischer gleich noch einmal.
+                    s.auth, uses = HTTPDigestAuth(self.user, self.key), 1
+                    r = s.get(url, timeout=(2, 2))
                 if r.status_code in (401, 403):
                     with reads.lock:
                         warn, reads.denied = not reads.denied, True
