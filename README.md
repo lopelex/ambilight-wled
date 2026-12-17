@@ -3,6 +3,8 @@
 Überträgt die Ambilight-Farben eines Philips-TVs in Echtzeit auf einen adressierbaren LED-Streifen mit WLED.
 Läuft lokal als Home-Assistant-Integration, ohne Cloud, Hue Bridge oder AmbiScape.
 
+![Ambilight WLED im Einsatz: der LED-Streifen hinter dem TV-Möbel folgt den Ambilight-Farben](docs/demo.png)
+
     TV (JointSPACE v6, HTTPS 1926)  ->  Home Assistant  ->  WLED (DDP, UDP 4048)
 
 Getestet mit einem Philips 55PML9308/12 (API 6.1, Linux) und WLED 16.0.1 auf einem ESP32.
